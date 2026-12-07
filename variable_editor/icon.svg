@@ -1,5 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-  <rect x="2" y="3" width="20" height="18" rx="3" fill="#2b5b84" stroke="#1b3b57" stroke-width="1.2"/>
-  <text x="6.5" y="15.5" font-family="sans-serif" font-weight="bold" font-size="11" fill="#ffffff">@</text>
-  <path d="M15.5 8.5 L18.5 8.5 L17 11.5 L19 11.5 L15 17 L16 12.5 L14.5 12.5 Z" fill="#ffd166"/>
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 24 24" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;">
+    <path d="M19,3C20.656,3 22,4.344 22,6L22,18C22,19.656 20.656,21 19,21L5,21C3.344,21 2,19.656 2,18L2,6C2,4.344 3.344,3 5,3L19,3Z" style="fill:rgb(43,91,132);stroke:rgb(27,59,87);stroke-width:1.2px;"/>
+    <g transform="matrix(1.924553,0,0,1.924553,3.215332,17.24707)">
+        <text x="0px" y="0px" style="font-family:'Rockwell-Bold', 'Rockwell', serif;font-weight:700;font-size:9.353px;fill:white;">@</text>
+    </g>
 </svg>
