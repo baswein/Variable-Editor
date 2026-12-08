@@ -85,6 +85,83 @@ class RefreshSummary:
         return len(self.errors)
 
 
+@dataclass
+class ScopedVariableEntry:
+    """A variable belonging to a specific ScopeTarget in the grouped tree view."""
+
+    scope: ScopeTarget
+    name: str
+    value: str
+    is_read_only: bool
+    overrides_scope_label: Optional[str] = None
+    parent_value: Optional[str] = None
+    overridden_by_scope_label: Optional[str] = None
+    expression: Optional[str] = None
+    check_status: CheckStatus = CheckStatus.STATIC
+    evaluated_value: Optional[str] = None
+    error_message: str = ""
+
+    @property
+    def scope_key(self) -> str:
+        return self.scope.key()
+
+    @property
+    def is_expression(self) -> bool:
+        return bool(self.expression)
+
+    @property
+    def overrides_parent(self) -> bool:
+        return self.overrides_scope_label is not None
+
+    @property
+    def is_overridden(self) -> bool:
+        return self.overridden_by_scope_label is not None
+
+    @property
+    def is_changed(self) -> bool:
+        return self.check_status == CheckStatus.CHANGED
+
+
+@dataclass
+class ScopeGroup:
+    """Represents one expandable scope level and its variables."""
+
+    scope: ScopeTarget
+    variables: list[ScopedVariableEntry]
+
+    @property
+    def key(self) -> str:
+        return self.scope.key()
+
+    @property
+    def label(self) -> str:
+        return self.scope.label()
+
+    @property
+    def custom_count(self) -> int:
+        return sum(1 for v in self.variables if not v.is_read_only)
+
+    @property
+    def expression_count(self) -> int:
+        return sum(1 for v in self.variables if v.is_expression)
+
+    @property
+    def changed_count(self) -> int:
+        return sum(
+            1 for v in self.variables if v.check_status == CheckStatus.CHANGED
+        )
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for v in self.variables if v.check_status == CheckStatus.ERROR)
+
+    @property
+    def unchecked_count(self) -> int:
+        return sum(
+            1 for v in self.variables if v.check_status == CheckStatus.UNCHECKED
+        )
+
+
 class VariableEngine:
     """Coordinates reading, overriding, checking, and refreshing QGIS variables."""
 
@@ -393,3 +470,111 @@ class VariableEngine:
                 )
 
         return RefreshSummary(updated=updated, unchanged=unchanged, errors=errors)
+
+    def list_scope_groups(
+        self,
+        targets: list[ScopeTarget],
+        check_now: bool = False,
+        narrowest_first: bool = True,
+    ) -> list[ScopeGroup]:
+        """Return expandable ScopeGroup objects for `targets` with override & check state."""
+        ordered = sorted(
+            [t for t in targets if t.is_valid()],
+            key=lambda t: t.kind.rank,
+        )
+        # Deduplicate while preserving broadest-to-narrowest order
+        deduped: list[ScopeTarget] = []
+        seen: set[str] = set()
+        for t in ordered:
+            k = t.key()
+            if k not in seen:
+                seen.add(k)
+                deduped.append(t)
+
+        if check_now:
+            self.check_expressions(deduped)
+
+        # Pass 1: read each scope and track ancestor/descendant overrides
+        scope_data: list[tuple[ScopeTarget, dict[str, str], set[str], dict[str, str]]] = []
+        last_seen_by_name: dict[str, tuple[ScopeTarget, str]] = {}
+        overrides_info: dict[tuple[str, str], tuple[str, str]] = {}
+        winning_scope_by_name: dict[str, ScopeTarget] = {}
+
+        for scope in deduped:
+            all_vars, read_only = scope.read_scope_variables()
+            expressions = scope.read_expressions()
+            scope_data.append((scope, all_vars, read_only, expressions))
+            s_key = scope.key()
+
+            for name, val in all_vars.items():
+                if name in last_seen_by_name:
+                    prev_scope, prev_val = last_seen_by_name[name]
+                    overrides_info[(s_key, name)] = (prev_scope.short_label(), prev_val)
+                last_seen_by_name[name] = (scope, val)
+                winning_scope_by_name[name] = scope
+
+        # Pass 2: build ScopeGroup objects
+        groups: list[ScopeGroup] = []
+        for scope, all_vars, read_only, expressions in scope_data:
+            s_key = scope.key()
+            custom_vars = {k: v for k, v in all_vars.items() if k not in read_only}
+            entries: list[ScopedVariableEntry] = []
+
+            for name in sorted(all_vars.keys(), key=lambda s: (s in read_only, s.lower())):
+                is_ro = name in read_only
+                val = all_vars[name]
+                expr_str = (
+                    expressions.get(name) if (not is_ro and name in custom_vars) else None
+                )
+                status = CheckStatus.STATIC
+                eval_val: Optional[str] = None
+                err_msg = ""
+
+                if expr_str:
+                    cached = self._last_checks.get((s_key, name))
+                    if cached and cached.expression == expr_str:
+                        if cached.status == CheckStatus.CHANGED and (
+                            normalize_value(val) == cached.evaluated_value
+                        ):
+                            status = CheckStatus.UP_TO_DATE
+                            eval_val = cached.evaluated_value
+                        else:
+                            status = cached.status
+                            eval_val = cached.evaluated_value
+                            err_msg = cached.error_message
+                    else:
+                        status = CheckStatus.UNCHECKED
+
+                parent_lbl: Optional[str] = None
+                parent_val: Optional[str] = None
+                if not is_ro and (s_key, name) in overrides_info:
+                    parent_lbl, parent_val = overrides_info[(s_key, name)]
+
+                winner = winning_scope_by_name.get(name)
+                overridden_by = (
+                    winner.short_label()
+                    if (winner is not None and winner.key() != s_key)
+                    else None
+                )
+
+                entries.append(
+                    ScopedVariableEntry(
+                        scope=scope,
+                        name=name,
+                        value=val,
+                        is_read_only=is_ro,
+                        overrides_scope_label=parent_lbl,
+                        parent_value=parent_val,
+                        overridden_by_scope_label=overridden_by,
+                        expression=expr_str,
+                        check_status=status,
+                        evaluated_value=eval_val,
+                        error_message=err_msg,
+                    )
+                )
+
+            groups.append(ScopeGroup(scope=scope, variables=entries))
+
+        if narrowest_first:
+            groups.reverse()
+        return groups

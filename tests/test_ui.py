@@ -1,9 +1,9 @@
-"""Offscreen UI tests for VariableTableModel, VariableEditDialog, and VariablePanelWidget."""
+"""Offscreen UI tests for expandable tree model, dialog, panel, and plugin lifecycle."""
 
 import unittest
 
 from qgis.PyQt.QtCore import QObject, Qt, pyqtSignal
-from qgis.PyQt.QtWidgets import QApplication, QDockWidget, QMainWindow, QMenu
+from qgis.PyQt.QtWidgets import QApplication, QDockWidget, QHeaderView, QMainWindow, QMenu
 from qgis.core import (
     QgsFeature,
     QgsGeometry,
@@ -17,9 +17,9 @@ from qgis.core import (
 
 from variable_editor import classFactory
 from variable_editor.core.engine import VariableEngine
-from variable_editor.core.scopes import ScopeKind, ScopeTarget
+from variable_editor.core.scopes import ScopeTarget
 from variable_editor.ui.variable_dialog import VariableEditDialog
-from variable_editor.ui.variable_model import VariableTableModel
+from variable_editor.ui.variable_model import VariableTreeModel
 from variable_editor.ui.variable_panel import VariablePanelWidget
 
 
@@ -46,7 +46,7 @@ class TestVariableUI(unittest.TestCase):
     def tearDown(self) -> None:
         self.project.clear()
 
-    def test_main_panel_filter_inline_edit_check_and_refresh(self) -> None:
+    def test_main_panel_tree_inline_edit_and_selective_or_full_refresh(self) -> None:
         panel = VariablePanelWidget(
             mode="main",
             project=self.project,
@@ -55,52 +55,83 @@ class TestVariableUI(unittest.TestCase):
         try:
             panel.auto_check_checkbox.setChecked(False)
             p_tgt = ScopeTarget.project_scope(self.project)
+            lyr_tgt = ScopeTarget.layer_scope(self.layer)
+
             self.engine.set_static_variable(p_tgt, "author", "Alice")
             self.engine.set_expression_variable(
-                p_tgt, "pts_count", "layer_property('pts', 'feature_count')"
+                p_tgt, "pts_count_a", "layer_property('pts', 'feature_count')"
+            )
+            self.engine.set_expression_variable(
+                lyr_tgt, "pts_count_b", "layer_property('pts', 'feature_count') * 10"
             )
             panel.reload_variables(auto_check=False)
 
-            # Built-in hidden by default -> only our 2 custom variables
-            self.assertEqual(panel.proxy_model.rowCount(), 2)
+            # All columns should be interactive so the 2nd column (Value) resizes normally
+            header = panel.tree_view.header()
+            for col in range(VariableTreeModel.COL_STATUS + 1):
+                self.assertEqual(
+                    header.sectionResizeMode(col), QHeaderView.ResizeMode.Interactive
+                )
+            header.resizeSection(VariableTreeModel.COL_VALUE, 210)
+            self.assertEqual(
+                panel.tree_view.columnWidth(VariableTreeModel.COL_VALUE), 210
+            )
 
-            # Search filter
+            # Top-level groups: Layer, Project, Global
+            self.assertEqual(panel.proxy_model.rowCount(), 3)
+
+            # Search filter keeps matching group + variable
             panel.search_edit.setText("author")
             self.assertEqual(panel.proxy_model.rowCount(), 1)
             panel.search_edit.clear()
 
             # Toggle built-in variables visible
             panel.show_builtin_checkbox.setChecked(True)
-            self.assertGreater(panel.proxy_model.rowCount(), 5)
+            p_idx = panel.proxy_model.mapFromSource(
+                panel.model.index_for_scope_key(p_tgt.key())
+            )
+            self.assertGreater(panel.proxy_model.rowCount(p_idx), 5)
             panel.show_builtin_checkbox.setChecked(False)
 
-            # Inline edit static value
-            for row in range(panel.model.rowCount()):
-                entry = panel.model.entry_at(row)
-                if entry and entry.name == "author":
-                    idx = panel.model.index(row, VariableTableModel.COL_VALUE)
-                    self.assertTrue(
-                        bool(panel.model.flags(idx) & Qt.ItemFlag.ItemIsEditable)
-                    )
-                    self.assertTrue(panel.model.setData(idx, "Bob"))
-                    break
+            # Inline edit static value inside Project group
+            author_src_idx = panel.model.index_for_variable(p_tgt.key(), "author")
+            val_idx = author_src_idx.siblingAtColumn(VariableTreeModel.COL_VALUE)
+            self.assertTrue(
+                bool(panel.model.flags(val_idx) & Qt.ItemFlag.ItemIsEditable)
+            )
+            self.assertTrue(panel.model.setData(val_idx, "Bob"))
             self.assertEqual(p_tgt.read_custom_variables()["author"], "Bob")
 
-            # Mutate layer -> Check detects change -> Refresh button highlights & updates
+            # Mutate layer -> Check detects 2 stale variables across 2 levels
             f2 = QgsFeature(self.layer.fields())
             f2.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(1, 1)))
             self.layer.dataProvider().addFeatures([f2])
 
             panel.check_expressions()
-            self.assertEqual(panel.refresh_btn.text(), "Refresh (1)")
+            self.assertEqual(panel.refresh_all_btn.text(), "Refresh All (2)")
 
-            panel.refresh_expressions()
-            self.assertEqual(panel.refresh_btn.text(), "Refresh")
-            self.assertEqual(p_tgt.read_custom_variables()["pts_count"], "2")
+            # Group status column shows per-level notice
+            p_status_idx = panel.model.index_for_scope_key(p_tgt.key()).siblingAtColumn(
+                VariableTreeModel.COL_STATUS
+            )
+            self.assertEqual(panel.model.data(p_status_idx), "1 need refresh")
+
+            # Select ONLY pts_count_a and Refresh Selected -> updates ONLY pts_count_a
+            self.assertTrue(panel.select_variable_row(p_tgt.key(), "pts_count_a"))
+            self.assertEqual(panel.refresh_selected_btn.text(), "Refresh Selected (1)")
+            panel.refresh_selected_expressions()
+            self.assertEqual(p_tgt.read_custom_variables()["pts_count_a"], "2")
+            self.assertEqual(lyr_tgt.read_custom_variables()["pts_count_b"], "10")
+            self.assertEqual(panel.refresh_all_btn.text(), "Refresh All (1)")
+
+            # Refresh All updates remaining stale variable (pts_count_b)
+            panel.refresh_all_expressions()
+            self.assertEqual(lyr_tgt.read_custom_variables()["pts_count_b"], "20")
+            self.assertEqual(panel.refresh_all_btn.text(), "Refresh All")
         finally:
             panel.cleanup()
 
-    def test_layout_panel_override_at_item_and_revert(self) -> None:
+    def test_layout_panel_group_refresh_override_and_revert(self) -> None:
         p_tgt = ScopeTarget.project_scope(self.project)
         self.engine.set_static_variable(p_tgt, "map_note", "ProjectNote")
 
@@ -111,27 +142,46 @@ class TestVariableUI(unittest.TestCase):
             engine=self.engine,
         )
         try:
-            panel.set_scope_kind(ScopeKind.LAYOUT_ITEM)
-            itm_tgt = panel.current_target()
-            self.assertEqual(itm_tgt.kind, ScopeKind.LAYOUT_ITEM)
+            panel.auto_check_checkbox.setChecked(False)
+            itm_tgt = ScopeTarget.layout_item_scope(self.label)
 
-            # Override inherited variable without typing name manually
+            # Override map_note at Item level
             self.engine.set_static_variable(itm_tgt, "map_note", "ItemNote")
             panel.reload_variables(auto_check=False)
 
-            entries = {e.name: e for e in panel.model.entries()}
-            self.assertEqual(entries["map_note"].effective_value, "ItemNote")
-            self.assertTrue(entries["map_note"].overrides_parent)
+            groups = {g.key: g for g in panel.model.groups()}
+            itm_vars = {v.name: v for v in groups[itm_tgt.key()].variables}
+            proj_vars = {v.name: v for v in groups[p_tgt.key()].variables}
+            self.assertEqual(itm_vars["map_note"].value, "ItemNote")
+            self.assertTrue(itm_vars["map_note"].overrides_parent)
+            self.assertTrue(proj_vars["map_note"].is_overridden)
 
-            # Select map_note row -> Remove button says "Revert"
-            panel._reselect_by_name("map_note")
+            # Select Item copy of map_note -> Remove button says "Revert"
+            self.assertTrue(panel.select_variable_row(itm_tgt.key(), "map_note"))
             panel._update_action_buttons()
             self.assertEqual(panel.remove_btn.text(), "Revert")
-            panel.remove_selected_variable()
+            panel.remove_selected_variables()
 
-            entries_after = {e.name: e for e in panel.model.entries()}
-            self.assertEqual(entries_after["map_note"].effective_value, "ProjectNote")
-            self.assertFalse(entries_after["map_note"].overrides_parent)
+            groups_after = {g.key: g for g in panel.model.groups()}
+            self.assertNotIn(
+                "map_note", [v.name for v in groups_after[itm_tgt.key()].variables]
+            )
+            proj_after = {v.name: v for v in groups_after[p_tgt.key()].variables}
+            self.assertFalse(proj_after["map_note"].is_overridden)
+
+            # Select a whole level group header and refresh just that level
+            self.engine.set_expression_variable(
+                p_tgt, "p_cnt", "layer_property('pts', 'feature_count')"
+            )
+            f2 = QgsFeature(self.layer.fields())
+            f2.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(2, 2)))
+            self.layer.dataProvider().addFeatures([f2])
+            panel.check_expressions()
+            self.assertTrue(panel.select_group_row(p_tgt.key()))
+            panel._update_action_buttons()
+            self.assertEqual(panel.refresh_selected_btn.text(), "Refresh Selected (1)")
+            panel.refresh_selected_expressions()
+            self.assertEqual(p_tgt.read_custom_variables()["p_cnt"], "2")
         finally:
             panel.cleanup()
 
@@ -224,7 +274,6 @@ class TestVariableUI(unittest.TestCase):
             def openLayoutDesigners(self):
                 return list(self._designers)
 
-        # Use base QgsLayout (without .name()) just like QGIS C++ designer.layout()
         base_layout = QgsLayout(self.project)
         designer1 = FakeDesigner(base_layout)
         iface = FakeIface([designer1])
@@ -236,12 +285,10 @@ class TestVariableUI(unittest.TestCase):
         self.assertEqual(len(iface._toolbar_icons), 1)
         self.assertEqual(len(iface._plugin_menus), 1)
 
-        # Verify layout dock is tabbed next to Item Properties and listed under View -> Panels
         _designer, layout_dock, _panel, _menu, toggle_act = plugin._layout_docks[id(designer1)]
         self.assertIn(layout_dock, designer1._win.tabifiedDockWidgets(designer1._item_dock))
         self.assertIn(toggle_act, designer1._panels_menu.actions())
 
-        # Open a second designer dynamically, then close the first
         layout2 = QgsPrintLayout(self.project)
         layout2.setName("SecondLayout")
         designer2 = FakeDesigner(layout2)

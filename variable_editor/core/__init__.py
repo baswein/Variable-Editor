@@ -1,6 +1,12 @@
 """Core scope management and expression evaluation engine for Variable Editor."""
 
-from .engine import VariableEngine, VariableEntry, CheckStatus
+from .engine import (
+    CheckStatus,
+    ScopeGroup,
+    ScopedVariableEntry,
+    VariableEngine,
+    VariableEntry,
+)
 from .scopes import (
     ScopeKind,
     ScopeTarget,
@@ -10,8 +16,10 @@ from .scopes import (
 
 __all__ = [
     "CheckStatus",
+    "ScopeGroup",
     "ScopeKind",
     "ScopeTarget",
+    "ScopedVariableEntry",
     "VariableEngine",
     "VariableEntry",
     "build_scope_chain",

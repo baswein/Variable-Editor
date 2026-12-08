@@ -1,11 +1,12 @@
-"""Table and proxy models for displaying and filtering resolved QGIS variables."""
+"""Tree and proxy models for expandable per-level QGIS variable groups."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from qgis.PyQt.QtCore import (
-    QAbstractTableModel,
+    QAbstractItemModel,
     QModelIndex,
     QSortFilterProxyModel,
     Qt,
@@ -13,7 +14,7 @@ from qgis.PyQt.QtCore import (
 )
 from qgis.PyQt.QtGui import QColor, QFont
 
-from ..core.engine import CheckStatus, VariableEntry
+from ..core.engine import CheckStatus, ScopeGroup, ScopedVariableEntry
 from .icons import (
     CHANGED_SVG,
     ERROR_SVG,
@@ -24,49 +25,120 @@ from .icons import (
 )
 
 
-class VariableTableModel(QAbstractTableModel):
-    """Table model backed by a list of VariableEntry objects."""
+@dataclass
+class _GroupNode:
+    row: int
+    group: ScopeGroup
+    children: list["_VarNode"]
+
+
+@dataclass
+class _VarNode:
+    row: int
+    parent: _GroupNode
+    entry: ScopedVariableEntry
+
+
+class VariableTreeModel(QAbstractItemModel):
+    """Two-level tree model: scope level headers -> variables at that level."""
 
     COL_NAME = 0
     COL_VALUE = 1
-    COL_LEVEL = 2
-    COL_EXPRESSION = 3
-    COL_STATUS = 4
+    COL_EXPRESSION = 2
+    COL_STATUS = 3
 
-    HEADERS = ("Variable", "Value", "Level", "Expression", "Status")
+    HEADERS = ("Variable", "Value", "Expression", "Status")
 
-    valueEdited = pyqtSignal(str, str)
+    # Emits (scope_key, variable_name, new_value)
+    valueEdited = pyqtSignal(str, str, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._entries: list[VariableEntry] = []
+        self._group_nodes: list[_GroupNode] = []
         self._icon_expr = theme_icon("mIconExpression.svg", EXPRESSION_SVG)
         self._icon_changed = theme_icon("mIconWarning.svg", CHANGED_SVG)
         self._icon_error = theme_icon("mIconCritical.svg", ERROR_SVG)
         self._icon_ok = theme_icon("mIconSuccess.svg", OK_SVG)
         self._icon_override = theme_icon("mActionArrowDown.svg", OVERRIDE_SVG)
 
-    def set_entries(self, entries: list[VariableEntry]) -> None:
+    def set_groups(self, groups: list[ScopeGroup]) -> None:
         self.beginResetModel()
-        self._entries = list(entries)
+        self._group_nodes = []
+        for g_row, group in enumerate(groups):
+            g_node = _GroupNode(row=g_row, group=group, children=[])
+            for v_row, entry in enumerate(group.variables):
+                g_node.children.append(_VarNode(row=v_row, parent=g_node, entry=entry))
+            self._group_nodes.append(g_node)
         self.endResetModel()
 
-    def entry_at(self, row: int) -> Optional[VariableEntry]:
-        if 0 <= row < len(self._entries):
-            return self._entries[row]
+    def groups(self) -> list[ScopeGroup]:
+        return [n.group for n in self._group_nodes]
+
+    def group_at_index(self, index: QModelIndex) -> Optional[ScopeGroup]:
+        if not index.isValid():
+            return None
+        ptr = index.internalPointer()
+        if isinstance(ptr, _GroupNode):
+            return ptr.group
         return None
 
-    def entries(self) -> list[VariableEntry]:
-        return list(self._entries)
+    def entry_at_index(self, index: QModelIndex) -> Optional[ScopedVariableEntry]:
+        if not index.isValid():
+            return None
+        ptr = index.internalPointer()
+        if isinstance(ptr, _VarNode):
+            return ptr.entry
+        return None
+
+    def index_for_scope_key(self, scope_key: str) -> QModelIndex:
+        for node in self._group_nodes:
+            if node.group.key == scope_key:
+                return self.createIndex(node.row, 0, node)
+        return QModelIndex()
+
+    def index_for_variable(self, scope_key: str, name: str) -> QModelIndex:
+        for g_node in self._group_nodes:
+            if g_node.group.key != scope_key:
+                continue
+            for v_node in g_node.children:
+                if v_node.entry.name == name:
+                    return self.createIndex(v_node.row, 0, v_node)
+        return QModelIndex()
+
+    def index(
+        self, row: int, column: int, parent: QModelIndex = QModelIndex()
+    ) -> QModelIndex:
+        if column < 0 or column >= len(self.HEADERS) or row < 0:
+            return QModelIndex()
+        if not parent.isValid():
+            if row < len(self._group_nodes):
+                return self.createIndex(row, column, self._group_nodes[row])
+            return QModelIndex()
+        ptr = parent.internalPointer()
+        if isinstance(ptr, _GroupNode) and row < len(ptr.children):
+            return self.createIndex(row, column, ptr.children[row])
+        return QModelIndex()
+
+    def parent(self, index: QModelIndex) -> QModelIndex:
+        if not index.isValid():
+            return QModelIndex()
+        ptr = index.internalPointer()
+        if isinstance(ptr, _VarNode):
+            g_node = ptr.parent
+            return self.createIndex(g_node.row, 0, g_node)
+        return QModelIndex()
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        if parent.isValid():
+        if not parent.isValid():
+            return len(self._group_nodes)
+        if parent.column() > 0:
             return 0
-        return len(self._entries)
+        ptr = parent.internalPointer()
+        if isinstance(ptr, _GroupNode):
+            return len(ptr.children)
+        return 0
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        if parent.isValid():
-            return 0
         return len(self.HEADERS)
 
     def headerData(
@@ -87,15 +159,15 @@ class VariableTableModel(QAbstractTableModel):
         if not index.isValid():
             return Qt.ItemFlag.NoItemFlags
         base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        entry = self.entry_at(index.row())
-        if (
-            entry is not None
-            and index.column() == self.COL_VALUE
-            and entry.defined_in_target
-            and not entry.is_read_only
-            and not entry.is_expression
-        ):
-            base |= Qt.ItemFlag.ItemIsEditable
+        ptr = index.internalPointer()
+        if isinstance(ptr, _VarNode):
+            entry = ptr.entry
+            if (
+                index.column() == self.COL_VALUE
+                and not entry.is_read_only
+                and not entry.is_expression
+            ):
+                base |= Qt.ItemFlag.ItemIsEditable
         return base
 
     def setData(
@@ -110,40 +182,85 @@ class VariableTableModel(QAbstractTableModel):
             or index.column() != self.COL_VALUE
         ):
             return False
-        entry = self.entry_at(index.row())
-        if (
-            entry is None
-            or not entry.defined_in_target
-            or entry.is_read_only
-            or entry.is_expression
-        ):
+        ptr = index.internalPointer()
+        if not isinstance(ptr, _VarNode):
+            return False
+        entry = ptr.entry
+        if entry.is_read_only or entry.is_expression:
             return False
         new_val = "" if value is None else str(value)
-        if new_val != entry.effective_value:
-            self.valueEdited.emit(entry.name, new_val)
+        if new_val != entry.value:
+            self.valueEdited.emit(entry.scope_key, entry.name, new_val)
         return True
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         if not index.isValid():
             return None
-        entry = self.entry_at(index.row())
-        if entry is None:
-            return None
+        ptr = index.internalPointer()
         col = index.column()
+        if isinstance(ptr, _GroupNode):
+            return self._group_data(ptr.group, col, role)
+        if isinstance(ptr, _VarNode):
+            return self._var_data(ptr.entry, col, role)
+        return None
 
+    def _group_data(self, group: ScopeGroup, col: int, role: int) -> Any:
+        if role == Qt.ItemDataRole.DisplayRole:
+            if col == self.COL_NAME:
+                return group.label
+            if col == self.COL_VALUE:
+                count = group.custom_count
+                return f"{count} custom" if count != 1 else "1 custom"
+            if col == self.COL_EXPRESSION:
+                if group.expression_count:
+                    return f"{group.expression_count} expr"
+                return ""
+            if col == self.COL_STATUS:
+                return self._group_status_text(group)
+
+        elif role == Qt.ItemDataRole.DecorationRole:
+            if col in (self.COL_NAME, self.COL_STATUS):
+                if group.changed_count > 0:
+                    return self._icon_changed
+                if group.error_count > 0:
+                    return self._icon_error
+                if col == self.COL_STATUS and group.expression_count > 0 and group.unchecked_count == 0:
+                    return self._icon_ok
+
+        elif role == Qt.ItemDataRole.FontRole:
+            font = QFont()
+            font.setBold(True)
+            return font
+
+        elif role == Qt.ItemDataRole.ForegroundRole:
+            if group.changed_count > 0:
+                return QColor("#92400e")
+            if group.error_count > 0:
+                return QColor("#991b1b")
+            return QColor("#1e293b")
+
+        elif role == Qt.ItemDataRole.BackgroundRole:
+            if group.changed_count > 0:
+                return QColor("#fde68a")
+            if group.error_count > 0:
+                return QColor("#fecaca")
+            return QColor("#e2e8f0")
+
+        elif role == Qt.ItemDataRole.ToolTipRole:
+            return self._group_tooltip(group)
+
+        return None
+
+    def _var_data(self, entry: ScopedVariableEntry, col: int, role: int) -> Any:
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             if col == self.COL_NAME:
                 return entry.name
             if col == self.COL_VALUE:
-                return entry.effective_value
-            if col == self.COL_LEVEL:
-                if entry.overrides_parent and entry.parent_scope_label:
-                    return f"{entry.effective_scope_label} (overrides {entry.parent_scope_label})"
-                return entry.effective_scope_label
+                return entry.value
             if col == self.COL_EXPRESSION:
                 return entry.expression or ""
             if col == self.COL_STATUS:
-                return self._status_text(entry)
+                return self._var_status_text(entry)
 
         elif role == Qt.ItemDataRole.DecorationRole:
             if col == self.COL_NAME:
@@ -165,10 +282,12 @@ class VariableTableModel(QAbstractTableModel):
 
         elif role == Qt.ItemDataRole.FontRole:
             font = QFont()
-            if entry.defined_in_target:
-                if col == self.COL_NAME:
-                    font.setBold(True)
-            else:
+            if entry.is_overridden:
+                font.setStrikeOut(True)
+                font.setItalic(True)
+            elif not entry.is_read_only and col == self.COL_NAME:
+                font.setBold(True)
+            elif entry.is_read_only:
                 font.setItalic(True)
             return font
 
@@ -177,10 +296,8 @@ class VariableTableModel(QAbstractTableModel):
                 return QColor("#991b1b")
             if entry.check_status == CheckStatus.CHANGED:
                 return QColor("#92400e")
-            if entry.is_read_only:
+            if entry.is_overridden or entry.is_read_only:
                 return QColor("#6b7280")
-            if not entry.defined_in_target:
-                return QColor("#4b5563")
 
         elif role == Qt.ItemDataRole.BackgroundRole:
             if entry.check_status == CheckStatus.CHANGED:
@@ -189,36 +306,78 @@ class VariableTableModel(QAbstractTableModel):
                 return QColor("#fee2e2")
 
         elif role == Qt.ItemDataRole.ToolTipRole:
-            return self._tooltip_text(entry)
+            return self._var_tooltip(entry)
 
         return None
 
     @staticmethod
-    def _status_text(entry: VariableEntry) -> str:
-        if entry.is_read_only:
-            return "Built-in (read-only)"
-        if entry.check_status == CheckStatus.CHANGED:
-            return f"Changed → {entry.evaluated_value}"
-        if entry.check_status == CheckStatus.ERROR:
-            return f"Error: {entry.error_message}"
-        if entry.check_status == CheckStatus.UP_TO_DATE:
+    def _group_status_text(group: ScopeGroup) -> str:
+        parts: list[str] = []
+        if group.changed_count > 0:
+            parts.append(f"{group.changed_count} need refresh")
+        if group.error_count > 0:
+            parts.append(f"{group.error_count} error(s)")
+        if parts:
+            return ", ".join(parts)
+        if group.unchecked_count > 0:
+            return f"{group.unchecked_count} unchecked"
+        if group.expression_count > 0:
             return "Up to date"
-        if entry.check_status == CheckStatus.UNCHECKED:
-            return "Expression (unchecked)"
-        if entry.defined_in_target:
-            return "Override" if entry.overrides_parent else "Defined"
-        return "Inherited"
+        return ""
 
     @staticmethod
-    def _tooltip_text(entry: VariableEntry) -> str:
+    def _group_tooltip(group: ScopeGroup) -> str:
+        lines = [
+            f"<b>{group.label}</b>",
+            f"<b>Custom variables:</b> {group.custom_count}",
+        ]
+        if group.expression_count:
+            lines.append(f"<b>Expression variables:</b> {group.expression_count}")
+        if group.changed_count:
+            lines.append(
+                f"<b>Needs refresh:</b> {group.changed_count} variable(s) changed"
+            )
+        if group.error_count:
+            lines.append(f"<b>Errors:</b> {group.error_count}")
+        return "<br>".join(lines)
+
+    @staticmethod
+    def _var_status_text(entry: ScopedVariableEntry) -> str:
+        if entry.is_read_only:
+            base = "Built-in (read-only)"
+        elif entry.check_status == CheckStatus.CHANGED:
+            base = f"Changed → {entry.evaluated_value}"
+        elif entry.check_status == CheckStatus.ERROR:
+            base = f"Error: {entry.error_message}"
+        elif entry.check_status == CheckStatus.UP_TO_DATE:
+            base = "Up to date"
+        elif entry.check_status == CheckStatus.UNCHECKED:
+            base = "Expression (unchecked)"
+        elif entry.overrides_parent and entry.overrides_scope_label:
+            base = f"Overrides {entry.overrides_scope_label}"
+        else:
+            base = "Static"
+
+        if entry.is_overridden and entry.overridden_by_scope_label:
+            if entry.is_read_only:
+                return f"Built-in (overridden by {entry.overridden_by_scope_label})"
+            return f"{base} · Overridden by {entry.overridden_by_scope_label}"
+        return base
+
+    @staticmethod
+    def _var_tooltip(entry: ScopedVariableEntry) -> str:
         lines = [
             f"<b>@{entry.name}</b>",
-            f"<b>Value:</b> {entry.effective_value or '<i>(empty)</i>'}",
-            f"<b>Level:</b> {entry.effective_scope_label}",
+            f"<b>Value:</b> {entry.value or '<i>(empty)</i>'}",
+            f"<b>Level:</b> {entry.scope.label()}",
         ]
-        if entry.overrides_parent and entry.parent_scope_label is not None:
+        if entry.overrides_parent and entry.overrides_scope_label is not None:
             lines.append(
-                f"<b>Overrides:</b> {entry.parent_scope_label} (was: {entry.parent_value})"
+                f"<b>Overrides:</b> {entry.overrides_scope_label} (was: {entry.parent_value})"
+            )
+        if entry.is_overridden and entry.overridden_by_scope_label is not None:
+            lines.append(
+                f"<b>Overridden by:</b> {entry.overridden_by_scope_label}"
             )
         if entry.is_expression:
             lines.append(f"<b>Expression:</b> <code>{entry.expression}</code>")
@@ -229,20 +388,19 @@ class VariableTableModel(QAbstractTableModel):
         elif entry.check_status == CheckStatus.ERROR:
             lines.append(f"<b>Expression error:</b> {entry.error_message}")
         elif entry.is_read_only:
-            lines.append("<i>Read-only built-in variable (can be overridden at target level)</i>")
-        elif not entry.defined_in_target:
-            lines.append("<i>Inherited from ancestor scope (click Override to customize here)</i>")
+            lines.append("<i>Read-only built-in variable (can be overridden at a narrower level)</i>")
         return "<br>".join(lines)
 
 
-class VariableFilterProxyModel(QSortFilterProxyModel):
-    """Filters VariableTableModel by search query, built-in visibility, and scope."""
+class VariableTreeFilterProxyModel(QSortFilterProxyModel):
+    """Filters VariableTreeModel recursively while keeping scope headers visible."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._search = ""
         self._show_builtin = False
-        self._only_target_level = False
+        self._only_changed = False
+        self.setRecursiveFilteringEnabled(True)
 
     def set_search_text(self, text: str) -> None:
         self._search = (text or "").strip().lower()
@@ -252,27 +410,42 @@ class VariableFilterProxyModel(QSortFilterProxyModel):
         self._show_builtin = bool(show)
         self.invalidateFilter()
 
-    def set_only_target_level(self, only_target: bool) -> None:
-        self._only_target_level = bool(only_target)
+    def set_only_changed(self, only_changed: bool) -> None:
+        self._only_changed = bool(only_changed)
         self.invalidateFilter()
 
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
         model = self.sourceModel()
-        if not isinstance(model, VariableTableModel):
+        if not isinstance(model, VariableTreeModel):
             return True
-        entry = model.entry_at(source_row)
+
+        source_idx = model.index(source_row, 0, source_parent)
+        if not source_idx.isValid():
+            return False
+
+        # Group header row: show when no search/only_changed filter is active
+        # (recursive filtering automatically shows groups that have matching children)
+        group = model.group_at_index(source_idx)
+        if group is not None:
+            if self._only_changed:
+                return False
+            if self._search:
+                return self._search in group.label.lower()
+            return True
+
+        entry = model.entry_at_index(source_idx)
         if entry is None:
             return False
         if not self._show_builtin and entry.is_read_only:
             return False
-        if self._only_target_level and not entry.defined_in_target:
+        if self._only_changed and entry.check_status != CheckStatus.CHANGED:
             return False
         if self._search:
             haystack = " ".join(
                 [
                     entry.name,
-                    entry.effective_value,
-                    entry.effective_scope_label,
+                    entry.value,
+                    entry.scope.label(),
                     entry.expression or "",
                 ]
             ).lower()

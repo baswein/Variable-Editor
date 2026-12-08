@@ -1,4 +1,4 @@
-"""Dockable Variable Editor panel widget for Main QGIS and Layout Designer."""
+"""Dockable Variable Editor panel widget with expandable per-level groups."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from qgis.PyQt.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QTableView,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
@@ -32,8 +32,13 @@ from qgis.core import (
 )
 
 from ..compat import is_deleted
-from ..core.engine import CheckStatus, VariableEngine, VariableEntry
-from ..core.scopes import ScopeKind, ScopeTarget, build_scope_chain
+from ..core.engine import (
+    CheckStatus,
+    ScopeGroup,
+    ScopedVariableEntry,
+    VariableEngine,
+)
+from ..core.scopes import ScopeKind, ScopeTarget
 from .icons import (
     CHANGED_SVG,
     EXPRESSION_SVG,
@@ -42,14 +47,14 @@ from .icons import (
     theme_icon,
 )
 from .variable_dialog import VariableEditDialog
-from .variable_model import VariableFilterProxyModel, VariableTableModel
+from .variable_model import VariableTreeFilterProxyModel, VariableTreeModel
 
 _AUTO_CHECK_SETTINGS_KEY = "plugins/variable_editor/auto_check"
 _SHOW_BUILTIN_SETTINGS_KEY = "plugins/variable_editor/show_builtin"
 
 
 class VariablePanelWidget(QWidget):
-    """Unified variable editor panel supporting Main QGIS and Layout Designer modes."""
+    """Unified variable editor panel with expandable scope groups."""
 
     def __init__(
         self,
@@ -77,6 +82,8 @@ class VariablePanelWidget(QWidget):
         self.engine = engine or VariableEngine()
         self._connected_layer: Optional[QgsMapLayer] = None
         self._block_target_signals = False
+        self._block_expand_tracking = False
+        self._expanded_keys: dict[str, bool] = {}
         self._is_cleaned_up = False
 
         self._check_timer = QTimer(self)
@@ -98,26 +105,7 @@ class VariablePanelWidget(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
 
-        # 1. Target level row
-        level_row = QHBoxLayout()
-        level_row.setSpacing(6)
-        level_row.addWidget(QLabel("Level:"))
-
-        self.level_combo = QComboBox()
-        if self.mode == "main":
-            self.level_combo.addItem("Global", ScopeKind.GLOBAL)
-            self.level_combo.addItem("Project", ScopeKind.PROJECT)
-            self.level_combo.addItem("Layer", ScopeKind.LAYER)
-        else:
-            self.level_combo.addItem("Global", ScopeKind.GLOBAL)
-            self.level_combo.addItem("Project", ScopeKind.PROJECT)
-            self.level_combo.addItem("Layout", ScopeKind.LAYOUT)
-            self.level_combo.addItem("Layout Item", ScopeKind.LAYOUT_ITEM)
-        self.level_combo.currentIndexChanged.connect(self._on_level_changed)
-        level_row.addWidget(self.level_combo, 1)
-        root.addLayout(level_row)
-
-        # Contextual sub-target row (for Layer or Layout Item)
+        # 1. Contextual sub-target row (active Layer in main mode, Item in layout mode)
         self.subtarget_row_widget = QWidget()
         sub_row = QHBoxLayout(self.subtarget_row_widget)
         sub_row.setContentsMargins(0, 0, 0, 0)
@@ -154,64 +142,52 @@ class VariablePanelWidget(QWidget):
         self.show_builtin_checkbox.setChecked(show_builtin_default)
         filter_row.addWidget(self.show_builtin_checkbox)
 
-        self.only_target_checkbox = QCheckBox("This level")
-        self.only_target_checkbox.setToolTip(
-            "Show only variables explicitly defined at the selected target level"
+        self.only_changed_checkbox = QCheckBox("Only changed")
+        self.only_changed_checkbox.setToolTip(
+            "Show only expression variables whose value has changed"
         )
-        filter_row.addWidget(self.only_target_checkbox)
+        filter_row.addWidget(self.only_changed_checkbox)
         root.addLayout(filter_row)
 
-        # 3. Variables table
-        self.model = VariableTableModel(self)
+        # 3. Expandable per-level Tree View
+        self.model = VariableTreeModel(self)
         self.model.valueEdited.connect(self._on_inline_value_edited)
-        self.proxy_model = VariableFilterProxyModel(self)
+        self.proxy_model = VariableTreeFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
         self.proxy_model.set_show_builtin(show_builtin_default)
 
-        self.search_edit.textChanged.connect(self.proxy_model.set_search_text)
+        self.search_edit.textChanged.connect(self._on_filter_changed)
         self.show_builtin_checkbox.toggled.connect(self._on_show_builtin_toggled)
-        self.only_target_checkbox.toggled.connect(
-            self.proxy_model.set_only_target_level
-        )
+        self.only_changed_checkbox.toggled.connect(self._on_only_changed_toggled)
 
-        self.table_view = QTableView()
-        self.table_view.setModel(self.proxy_model)
-        self.table_view.setAlternatingRowColors(True)
-        self.table_view.setSelectionBehavior(
+        self.tree_view = QTreeView()
+        self.tree_view.setModel(self.proxy_model)
+        self.tree_view.setAlternatingRowColors(True)
+        self.tree_view.setUniformRowHeights(True)
+        self.tree_view.setAnimated(True)
+        self.tree_view.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
-        self.table_view.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
+        self.tree_view.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
         )
-        self.table_view.setSortingEnabled(True)
-        self.table_view.verticalHeader().setVisible(False)
-        self.table_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.table_view.customContextMenuRequested.connect(self._on_context_menu)
-        self.table_view.doubleClicked.connect(self._on_double_clicked)
-        self.table_view.selectionModel().selectionChanged.connect(
+        self.tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree_view.customContextMenuRequested.connect(self._on_context_menu)
+        self.tree_view.doubleClicked.connect(self._on_double_clicked)
+        self.tree_view.expanded.connect(self._on_group_expanded)
+        self.tree_view.collapsed.connect(self._on_group_collapsed)
+        self.tree_view.selectionModel().selectionChanged.connect(
             self._update_action_buttons
         )
 
-        header = self.table_view.horizontalHeader()
-        header.setSectionResizeMode(
-            VariableTableModel.COL_NAME, QHeaderView.ResizeMode.Interactive
-        )
-        header.setSectionResizeMode(
-            VariableTableModel.COL_VALUE, QHeaderView.ResizeMode.Stretch
-        )
-        header.setSectionResizeMode(
-            VariableTableModel.COL_LEVEL, QHeaderView.ResizeMode.Interactive
-        )
-        header.setSectionResizeMode(
-            VariableTableModel.COL_EXPRESSION, QHeaderView.ResizeMode.Interactive
-        )
-        header.setSectionResizeMode(
-            VariableTableModel.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.table_view.setColumnWidth(VariableTableModel.COL_NAME, 120)
-        self.table_view.setColumnWidth(VariableTableModel.COL_LEVEL, 120)
-        self.table_view.setColumnWidth(VariableTableModel.COL_EXPRESSION, 120)
-        root.addWidget(self.table_view, 1)
+        header = self.tree_view.header()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_NAME, 150)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_VALUE, 140)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_EXPRESSION, 120)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_STATUS, 110)
+        root.addWidget(self.tree_view, 1)
 
         # 4. CRUD & Override action buttons
         btn_row = QHBoxLayout()
@@ -225,7 +201,7 @@ class VariablePanelWidget(QWidget):
         self.override_btn = QPushButton("Override")
         self.override_btn.setIcon(theme_icon("mActionArrowDown.svg", OVERRIDE_SVG))
         self.override_btn.setToolTip(
-            "Override the selected inherited/built-in variable at the current target level"
+            "Override the selected variable at a narrower scope level"
         )
         self.override_btn.clicked.connect(self.override_selected_variable)
 
@@ -236,8 +212,8 @@ class VariablePanelWidget(QWidget):
 
         self.remove_btn = QPushButton("Remove")
         self.remove_btn.setIcon(theme_icon("symbologyRemove.svg"))
-        self.remove_btn.setToolTip("Remove variable or revert override at target level")
-        self.remove_btn.clicked.connect(self.remove_selected_variable)
+        self.remove_btn.setToolTip("Remove selected variable(s) or revert override")
+        self.remove_btn.clicked.connect(self.remove_selected_variables)
 
         btn_row.addWidget(self.add_btn)
         btn_row.addWidget(self.override_btn)
@@ -245,13 +221,12 @@ class VariablePanelWidget(QWidget):
         btn_row.addWidget(self.remove_btn)
         root.addLayout(btn_row)
 
-        # 5. Expression Check & Refresh bar
-        expr_bar = QHBoxLayout()
-        expr_bar.setSpacing(6)
-
+        # 5. Expression Check & Refresh bar (status + Auto-check + Check + Refresh Selected + Refresh All)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
         self.status_label = QLabel("No expression variables")
         self.status_label.setWordWrap(True)
-        expr_bar.addWidget(self.status_label, 1)
+        status_row.addWidget(self.status_label, 1)
 
         auto_check_default = bool(
             settings.value(_AUTO_CHECK_SETTINGS_KEY, True, type=bool)
@@ -262,24 +237,36 @@ class VariablePanelWidget(QWidget):
         )
         self.auto_check_checkbox.setChecked(auto_check_default)
         self.auto_check_checkbox.toggled.connect(self._on_auto_check_toggled)
-        expr_bar.addWidget(self.auto_check_checkbox)
+        status_row.addWidget(self.auto_check_checkbox)
+        root.addLayout(status_row)
+
+        expr_bar = QHBoxLayout()
+        expr_bar.setSpacing(4)
 
         self.check_btn = QPushButton("Check")
         self.check_btn.setIcon(theme_icon("mIconExpression.svg", EXPRESSION_SVG))
         self.check_btn.setToolTip(
-            "Evaluate expression variables and check if any values changed"
+            "Evaluate expression variables across all levels and flag changes"
         )
         self.check_btn.clicked.connect(self.check_expressions)
-        expr_bar.addWidget(self.check_btn)
 
-        self.refresh_btn = QPushButton("Refresh")
-        self.refresh_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-        self.refresh_btn.setToolTip(
-            "Re-evaluate expression variables and update changed values"
+        self.refresh_selected_btn = QPushButton("Refresh Selected")
+        self.refresh_selected_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+        self.refresh_selected_btn.setToolTip(
+            "Re-evaluate and update only the selected expression variable(s) or level"
         )
-        self.refresh_btn.clicked.connect(self.refresh_expressions)
-        expr_bar.addWidget(self.refresh_btn)
+        self.refresh_selected_btn.clicked.connect(self.refresh_selected_expressions)
 
+        self.refresh_all_btn = QPushButton("Refresh All")
+        self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+        self.refresh_all_btn.setToolTip(
+            "Re-evaluate and update all expression variables across all levels"
+        )
+        self.refresh_all_btn.clicked.connect(self.refresh_all_expressions)
+
+        expr_bar.addWidget(self.check_btn)
+        expr_bar.addWidget(self.refresh_selected_btn)
+        expr_bar.addWidget(self.refresh_all_btn)
         root.addLayout(expr_bar)
 
     # ------------------------------------------------------------------
@@ -394,7 +381,7 @@ class VariablePanelWidget(QWidget):
                         pass
 
     # ------------------------------------------------------------------
-    # Target resolution & sub-target population
+    # Scope target & sub-target population
     # ------------------------------------------------------------------
 
     def _initialize_target_selection(self) -> None:
@@ -402,25 +389,12 @@ class VariablePanelWidget(QWidget):
         try:
             if self.mode == "main":
                 self._populate_layers()
-                idx = self.level_combo.findData(ScopeKind.PROJECT)
-                if idx >= 0:
-                    self.level_combo.setCurrentIndex(idx)
+                lyr = self.subtarget_combo.currentData()
+                self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
             else:
                 self._populate_layout_items()
-                selected_items = (
-                    self._layout.selectedLayoutItems()
-                    if self._layout is not None and not is_deleted(self._layout)
-                    else []
-                )
-                target_kind = (
-                    ScopeKind.LAYOUT_ITEM if selected_items else ScopeKind.LAYOUT
-                )
-                idx = self.level_combo.findData(target_kind)
-                if idx >= 0:
-                    self.level_combo.setCurrentIndex(idx)
         finally:
             self._block_target_signals = False
-        self._update_subtarget_visibility()
 
     def _populate_layers(self, prefer_layer_id: Optional[str] = None) -> None:
         self._block_target_signals = True
@@ -436,7 +410,9 @@ class VariablePanelWidget(QWidget):
             layers.sort(key=lambda lyr: lyr.name().lower())
             target_idx = 0
             active = self.iface.activeLayer() if self.iface is not None else None
-            active_id = active.id() if active is not None and not is_deleted(active) else None
+            active_id = (
+                active.id() if active is not None and not is_deleted(active) else None
+            )
 
             for idx, lyr in enumerate(layers):
                 self.subtarget_combo.addItem(lyr.name(), lyr)
@@ -489,42 +465,8 @@ class VariablePanelWidget(QWidget):
         finally:
             self._block_target_signals = False
 
-    def _update_subtarget_visibility(self) -> None:
-        kind = self.current_scope_kind()
-        needs_sub = kind in (ScopeKind.LAYER, ScopeKind.LAYOUT_ITEM)
-        self.subtarget_row_widget.setVisible(needs_sub)
-
-    def current_scope_kind(self) -> ScopeKind:
-        data = self.level_combo.currentData()
-        return data if isinstance(data, ScopeKind) else ScopeKind.PROJECT
-
-    def set_scope_kind(self, kind: ScopeKind) -> None:
-        idx = self.level_combo.findData(kind)
-        if idx >= 0:
-            self.level_combo.setCurrentIndex(idx)
-
-    def current_target(self) -> ScopeTarget:
-        kind = self.current_scope_kind()
-        if kind == ScopeKind.GLOBAL:
-            return ScopeTarget.global_scope()
-        if kind == ScopeKind.PROJECT:
-            return ScopeTarget.project_scope(self._project)
-        if kind == ScopeKind.LAYER:
-            lyr = self.subtarget_combo.currentData()
-            if isinstance(lyr, QgsMapLayer) and not is_deleted(lyr):
-                return ScopeTarget.layer_scope(lyr)
-            return ScopeTarget(ScopeKind.LAYER, None)
-        if kind == ScopeKind.LAYOUT:
-            return ScopeTarget.layout_scope(self._layout)
-        if kind == ScopeKind.LAYOUT_ITEM:
-            item = self.subtarget_combo.currentData()
-            if isinstance(item, QgsLayoutItem) and not is_deleted(item):
-                return ScopeTarget.layout_item_scope(item)
-            return ScopeTarget(ScopeKind.LAYOUT_ITEM, None)
-        return ScopeTarget.project_scope(self._project)
-
     def available_writable_targets(self) -> list[ScopeTarget]:
-        """Return all currently accessible scope targets in this panel."""
+        """Return visible writable ScopeTargets ordered broadest -> narrowest."""
         targets = [
             ScopeTarget.global_scope(),
             ScopeTarget.project_scope(self._project),
@@ -541,38 +483,49 @@ class VariablePanelWidget(QWidget):
                 targets.append(ScopeTarget.layout_item_scope(item))
         return [t for t in targets if t.is_valid()]
 
-    def _active_scope_chain(self) -> list[ScopeTarget]:
-        target = self.current_target()
-        if target.is_valid():
-            return build_scope_chain(target, project=self._project)
-        if self.mode == "layout" and self._layout is not None and not is_deleted(self._layout):
-            return build_scope_chain(
-                ScopeTarget.layout_scope(self._layout), project=self._project
-            )
-        return build_scope_chain(
-            ScopeTarget.project_scope(self._project), project=self._project
-        )
+    def select_layer(self, layer_id: str) -> None:
+        """Programmatically select a Layer sub-target by layer ID."""
+        for idx in range(self.subtarget_combo.count()):
+            lyr = self.subtarget_combo.itemData(idx)
+            if isinstance(lyr, QgsMapLayer) and lyr.id() == layer_id:
+                self.subtarget_combo.setCurrentIndex(idx)
+                return
+
+    def select_layout_item(self, item_uuid: str) -> None:
+        """Programmatically select a Layout Item sub-target by UUID."""
+        for idx in range(self.subtarget_combo.count()):
+            item = self.subtarget_combo.itemData(idx)
+            if isinstance(item, QgsLayoutItem) and item.uuid() == item_uuid:
+                self.subtarget_combo.setCurrentIndex(idx)
+                return
+
+    def _default_target_for_add(self) -> ScopeTarget:
+        """Choose default target based on selection, falling back to narrowest level."""
+        selected_groups = self._selected_groups()
+        if selected_groups:
+            return selected_groups[0].scope
+        selected_vars = self._selected_variables()
+        if selected_vars:
+            return selected_vars[0].scope
+        targets = self.available_writable_targets()
+        return targets[-1] if targets else ScopeTarget.project_scope(self._project)
+
+    def _default_override_target(self, entry: ScopedVariableEntry) -> ScopeTarget:
+        """Pick the narrowest writable scope narrower than `entry.scope` (or narrowest)."""
+        targets = self.available_writable_targets()
+        narrower = [t for t in targets if t.kind.rank > entry.scope.kind.rank]
+        if narrower:
+            return narrower[-1]
+        return targets[-1] if targets else ScopeTarget.project_scope(self._project)
 
     # ------------------------------------------------------------------
     # Event handlers
     # ------------------------------------------------------------------
 
-    def _on_level_changed(self) -> None:
-        if self._block_target_signals:
-            return
-        self._update_subtarget_visibility()
-        if self.current_scope_kind() == ScopeKind.LAYER:
-            self._populate_layers()
-            lyr = self.subtarget_combo.currentData()
-            self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
-        elif self.current_scope_kind() == ScopeKind.LAYOUT_ITEM:
-            self._populate_layout_items()
-        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
-
     def _on_subtarget_changed(self) -> None:
         if self._block_target_signals:
             return
-        if self.current_scope_kind() == ScopeKind.LAYER:
+        if self.mode == "main":
             lyr = self.subtarget_combo.currentData()
             self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
@@ -590,13 +543,12 @@ class VariablePanelWidget(QWidget):
             return
         if layer is not None and not is_deleted(layer):
             self._populate_layers(prefer_layer_id=layer.id())
-            if self.current_scope_kind() == ScopeKind.LAYER:
-                self._connect_layer_signals(layer)
-                self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+            self._connect_layer_signals(layer)
+            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layers_changed(self, *_args) -> None:
         self._populate_layers()
-        if self.current_scope_kind() == ScopeKind.LAYER:
+        if self.mode == "main":
             lyr = self.subtarget_combo.currentData()
             self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
@@ -609,13 +561,11 @@ class VariablePanelWidget(QWidget):
         selected = self._layout.selectedLayoutItems()
         if selected:
             self._populate_layout_items(prefer_uuid=selected[0].uuid())
-            if self.current_scope_kind() == ScopeKind.LAYOUT_ITEM:
-                self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layout_items_changed(self, *_args) -> None:
         self._populate_layout_items()
-        if self.current_scope_kind() == ScopeKind.LAYOUT_ITEM:
-            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_project_vars_changed(self) -> None:
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
@@ -627,9 +577,18 @@ class VariablePanelWidget(QWidget):
         if key in ("variableNames", "variableValues", "variable_editor/expressions", ""):
             self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
+    def _on_filter_changed(self, text: str) -> None:
+        self.proxy_model.set_search_text(text)
+        self._apply_expansion_state()
+
     def _on_show_builtin_toggled(self, checked: bool) -> None:
         QgsSettings().setValue(_SHOW_BUILTIN_SETTINGS_KEY, bool(checked))
         self.proxy_model.set_show_builtin(checked)
+        self._apply_expansion_state()
+
+    def _on_only_changed_toggled(self, checked: bool) -> None:
+        self.proxy_model.set_only_changed(checked)
+        self._apply_expansion_state()
 
     def _on_auto_check_toggled(self, checked: bool) -> None:
         QgsSettings().setValue(_AUTO_CHECK_SETTINGS_KEY, bool(checked))
@@ -640,41 +599,89 @@ class VariablePanelWidget(QWidget):
         if self.auto_check_checkbox.isChecked() and not self._is_cleaned_up:
             self._check_timer.start()
 
+    def _on_group_expanded(self, proxy_index: QModelIndex) -> None:
+        if self._block_expand_tracking:
+            return
+        src_idx = self.proxy_model.mapToSource(proxy_index)
+        group = self.model.group_at_index(src_idx)
+        if group is not None:
+            self._expanded_keys[group.key] = True
+
+    def _on_group_collapsed(self, proxy_index: QModelIndex) -> None:
+        if self._block_expand_tracking:
+            return
+        src_idx = self.proxy_model.mapToSource(proxy_index)
+        group = self.model.group_at_index(src_idx)
+        if group is not None:
+            self._expanded_keys[group.key] = False
+
     # ------------------------------------------------------------------
-    # Data loading, checking & refreshing
+    # Data loading, expansion, checking & refreshing
     # ------------------------------------------------------------------
 
     def reload_variables(self, auto_check: bool = False) -> None:
-        target = self.current_target()
-        if not target.is_valid():
-            self.model.set_entries([])
+        targets = self.available_writable_targets()
+        if not targets:
+            self.model.set_groups([])
             self._update_status_bar([])
             self._update_action_buttons()
             return
 
-        selected_name = self._selected_entry_name()
-        entries = self.engine.list_variables(
-            target, project=self._project, check_now=auto_check
+        prev_selection = self._capture_selection_keys()
+        groups = self.engine.list_scope_groups(
+            targets, check_now=auto_check, narrowest_first=True
         )
-        self.model.set_entries(entries)
-        if selected_name:
-            self._reselect_by_name(selected_name)
-        self._update_status_bar(entries)
+        self.model.set_groups(groups)
+        self._apply_expansion_state()
+        self._restore_selection_keys(prev_selection)
+        self._update_status_bar(groups)
         self._update_action_buttons()
 
+    def _apply_expansion_state(self) -> None:
+        self._block_expand_tracking = True
+        try:
+            filtering = bool(
+                self.search_edit.text().strip()
+                or self.only_changed_checkbox.isChecked()
+            )
+            for row in range(self.proxy_model.rowCount()):
+                proxy_idx = self.proxy_model.index(row, 0)
+                src_idx = self.proxy_model.mapToSource(proxy_idx)
+                group = self.model.group_at_index(src_idx)
+                if group is None:
+                    continue
+                if filtering or group.changed_count > 0 or group.error_count > 0:
+                    should_expand = True
+                else:
+                    should_expand = self._expanded_keys.get(group.key, True)
+                self.tree_view.setExpanded(proxy_idx, should_expand)
+        finally:
+            self._block_expand_tracking = False
+
     def check_expressions(self) -> None:
-        """Evaluate all expression variables in the active chain and highlight changes."""
-        chain = self._active_scope_chain()
-        self.engine.check_expressions(chain)
+        """Evaluate all expression variables across all levels and flag changes."""
+        targets = self.available_writable_targets()
+        self.engine.check_expressions(targets)
         self.reload_variables(auto_check=False)
 
-    def refresh_expressions(self) -> None:
-        """Re-evaluate and write updated values for expression variables."""
-        chain = self._active_scope_chain()
-        summary = self.engine.refresh_expressions(chain)
+    def refresh_all_expressions(self) -> None:
+        """Re-evaluate and update all expression variables top-down."""
+        targets = self.available_writable_targets()
+        summary = self.engine.refresh_expressions(targets)
+        self._after_refresh(summary)
+
+    def refresh_selected_expressions(self) -> None:
+        """Re-evaluate and update only the selected expression variable(s) or level(s)."""
+        targets = self.available_writable_targets()
+        only_keys = self._selected_refresh_keys()
+        if not only_keys:
+            return
+        summary = self.engine.refresh_expressions(targets, only_keys=only_keys)
+        self._after_refresh(summary)
+
+    def _after_refresh(self, summary) -> None:
         self.reload_variables(auto_check=False)
 
-        # Trigger visual redraw of layouts / map canvas when values updated
         if summary.updated_count > 0:
             if self._layout is not None and not is_deleted(self._layout):
                 self._layout.refresh()
@@ -697,136 +704,257 @@ class VariablePanelWidget(QWidget):
                 f"Refreshed {summary.updated_count} variable(s): {names}"
             )
 
-    def _update_status_bar(self, entries: list[VariableEntry]) -> None:
-        expr_entries = [e for e in entries if e.is_expression]
-        changed = [e for e in expr_entries if e.check_status == CheckStatus.CHANGED]
-        errors = [e for e in expr_entries if e.check_status == CheckStatus.ERROR]
+    def _update_status_bar(self, groups: list[ScopeGroup]) -> None:
+        total_expr = sum(g.expression_count for g in groups)
+        total_changed = sum(g.changed_count for g in groups)
+        total_errors = sum(g.error_count for g in groups)
+        total_unchecked = sum(g.unchecked_count for g in groups)
 
-        self.check_btn.setEnabled(bool(expr_entries))
-        self.refresh_btn.setEnabled(bool(expr_entries))
+        self.check_btn.setEnabled(total_expr > 0)
+        self.refresh_all_btn.setEnabled(total_expr > 0)
 
-        if changed:
-            self.refresh_btn.setText(f"Refresh ({len(changed)})")
-            self.refresh_btn.setIcon(theme_icon("mIconWarning.svg", CHANGED_SVG))
-            self.refresh_btn.setStyleSheet(
+        if total_changed > 0:
+            self.refresh_all_btn.setText(f"Refresh All ({total_changed})")
+            self.refresh_all_btn.setIcon(theme_icon("mIconWarning.svg", CHANGED_SVG))
+            self.refresh_all_btn.setStyleSheet(
                 "QPushButton { background-color: #fef3c7; color: #92400e; "
                 "border: 1px solid #f59e0b; font-weight: bold; padding: 3px 8px; }"
             )
             self.status_label.setStyleSheet("color: #b45309; font-weight: bold;")
             self.status_label.setText(
-                f"{len(changed)} expression variable(s) changed"
+                f"{total_changed} expression variable(s) need refresh"
             )
-        elif errors:
-            self.refresh_btn.setText("Refresh")
-            self.refresh_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-            self.refresh_btn.setStyleSheet("")
+        elif total_errors > 0:
+            self.refresh_all_btn.setText("Refresh All")
+            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_btn.setStyleSheet("")
             self.status_label.setStyleSheet("color: #b91c1c;")
-            self.status_label.setText(f"{len(errors)} expression error(s)")
-        elif expr_entries:
-            self.refresh_btn.setText("Refresh")
-            self.refresh_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-            self.refresh_btn.setStyleSheet("")
-            unchecked = sum(
-                1 for e in expr_entries if e.check_status == CheckStatus.UNCHECKED
-            )
+            self.status_label.setText(f"{total_errors} expression error(s)")
+        elif total_expr > 0:
+            self.refresh_all_btn.setText("Refresh All")
+            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_btn.setStyleSheet("")
             self.status_label.setStyleSheet("color: #4b5563;")
-            if unchecked:
+            if total_unchecked:
                 self.status_label.setText(
-                    f"{len(expr_entries)} expression variable(s) ({unchecked} unchecked)"
+                    f"{total_expr} expression variable(s) ({total_unchecked} unchecked)"
                 )
             else:
                 self.status_label.setText(
-                    f"{len(expr_entries)} expression variable(s) up to date"
+                    f"{total_expr} expression variable(s) up to date"
                 )
         else:
-            self.refresh_btn.setText("Refresh")
-            self.refresh_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-            self.refresh_btn.setStyleSheet("")
+            self.refresh_all_btn.setText("Refresh All")
+            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_btn.setStyleSheet("")
             self.status_label.setStyleSheet("color: #6b7280;")
             self.status_label.setText("No expression variables")
 
     # ------------------------------------------------------------------
-    # Selection & CRUD actions
+    # Selection helpers & CRUD actions
     # ------------------------------------------------------------------
 
-    def _selected_entry(self) -> Optional[VariableEntry]:
-        sel = self.table_view.selectionModel().selectedRows()
-        if not sel:
-            return None
-        source_idx = self.proxy_model.mapToSource(sel[0])
-        return self.model.entry_at(source_idx.row())
+    def _selected_source_indexes(self) -> list[QModelIndex]:
+        sel_model = self.tree_view.selectionModel()
+        if sel_model is None:
+            return []
+        return [
+            self.proxy_model.mapToSource(idx)
+            for idx in sel_model.selectedRows(0)
+        ]
 
-    def _selected_entry_name(self) -> Optional[str]:
-        entry = self._selected_entry()
-        return entry.name if entry is not None else None
+    def _selected_groups(self) -> list[ScopeGroup]:
+        groups: list[ScopeGroup] = []
+        for idx in self._selected_source_indexes():
+            g = self.model.group_at_index(idx)
+            if g is not None:
+                groups.append(g)
+        return groups
 
-    def _reselect_by_name(self, name: str) -> None:
-        for row in range(self.proxy_model.rowCount()):
-            proxy_idx = self.proxy_model.index(row, VariableTableModel.COL_NAME)
-            src_idx = self.proxy_model.mapToSource(proxy_idx)
-            entry = self.model.entry_at(src_idx.row())
-            if entry is not None and entry.name == name:
-                self.table_view.selectRow(row)
-                return
+    def _selected_variables(self) -> list[ScopedVariableEntry]:
+        entries: list[ScopedVariableEntry] = []
+        for idx in self._selected_source_indexes():
+            e = self.model.entry_at_index(idx)
+            if e is not None:
+                entries.append(e)
+        return entries
 
-    def _update_action_buttons(self) -> None:
-        target_valid = self.current_target().is_valid()
-        self.add_btn.setEnabled(target_valid)
+    def _selected_refresh_keys(self) -> set[tuple[str, str]]:
+        keys: set[tuple[str, str]] = set()
+        for entry in self._selected_variables():
+            if entry.is_expression:
+                keys.add((entry.scope_key, entry.name))
+        for group in self._selected_groups():
+            for entry in group.variables:
+                if entry.is_expression:
+                    keys.add((entry.scope_key, entry.name))
+        return keys
 
-        entry = self._selected_entry()
-        if not target_valid or entry is None:
-            self.override_btn.setEnabled(False)
-            self.edit_btn.setEnabled(False)
-            self.remove_btn.setEnabled(False)
-            self.remove_btn.setText("Remove")
+    def _capture_selection_keys(self) -> tuple[set[str], set[tuple[str, str]]]:
+        g_keys = {g.key for g in self._selected_groups()}
+        v_keys = {(v.scope_key, v.name) for v in self._selected_variables()}
+        return g_keys, v_keys
+
+    def _restore_selection_keys(
+        self, captured: tuple[set[str], set[tuple[str, str]]]
+    ) -> None:
+        g_keys, v_keys = captured
+        if not g_keys and not v_keys:
+            return
+        sel_model = self.tree_view.selectionModel()
+        if sel_model is None:
             return
 
-        self.override_btn.setEnabled(not entry.defined_in_target)
-        self.edit_btn.setEnabled(True)
-        self.remove_btn.setEnabled(entry.defined_in_target)
-        if entry.overrides_parent:
+        from qgis.PyQt.QtCore import QItemSelectionModel
+
+        flags = (
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows
+        )
+        for g_key in g_keys:
+            src_idx = self.model.index_for_scope_key(g_key)
+            if src_idx.isValid():
+                p_idx = self.proxy_model.mapFromSource(src_idx)
+                if p_idx.isValid():
+                    sel_model.select(p_idx, flags)
+        for s_key, name in v_keys:
+            src_idx = self.model.index_for_variable(s_key, name)
+            if src_idx.isValid():
+                p_idx = self.proxy_model.mapFromSource(src_idx)
+                if p_idx.isValid():
+                    sel_model.select(p_idx, flags)
+
+    def select_variable_row(
+        self, scope_key: str, name: str, clear_existing: bool = True
+    ) -> bool:
+        """Select a variable row in the tree view by (scope_key, name)."""
+        src_idx = self.model.index_for_variable(scope_key, name)
+        if not src_idx.isValid():
+            return False
+        p_idx = self.proxy_model.mapFromSource(src_idx)
+        if not p_idx.isValid():
+            return False
+        parent_p = p_idx.parent()
+        if parent_p.isValid():
+            self.tree_view.setExpanded(parent_p, True)
+        sel_model = self.tree_view.selectionModel()
+        if sel_model is None:
+            return False
+        from qgis.PyQt.QtCore import QItemSelectionModel
+
+        flags = (
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            if clear_existing
+            else QItemSelectionModel.SelectionFlag.Select
+        ) | QItemSelectionModel.SelectionFlag.Rows
+        sel_model.select(p_idx, flags)
+        return True
+
+    def select_group_row(self, scope_key: str, clear_existing: bool = True) -> bool:
+        """Select a level header row in the tree view by scope_key."""
+        src_idx = self.model.index_for_scope_key(scope_key)
+        if not src_idx.isValid():
+            return False
+        p_idx = self.proxy_model.mapFromSource(src_idx)
+        if not p_idx.isValid():
+            return False
+        sel_model = self.tree_view.selectionModel()
+        if sel_model is None:
+            return False
+        from qgis.PyQt.QtCore import QItemSelectionModel
+
+        flags = (
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            if clear_existing
+            else QItemSelectionModel.SelectionFlag.Select
+        ) | QItemSelectionModel.SelectionFlag.Rows
+        sel_model.select(p_idx, flags)
+        return True
+
+    def _update_action_buttons(self) -> None:
+        targets = self.available_writable_targets()
+        self.add_btn.setEnabled(bool(targets))
+
+        selected_vars = self._selected_variables()
+        selected_groups = self._selected_groups()
+        refresh_keys = self._selected_refresh_keys()
+
+        # Refresh Selected enabled when >=1 expression variable or group with expr vars is selected
+        self.refresh_selected_btn.setEnabled(bool(refresh_keys))
+        if refresh_keys:
+            # Count how many of the selected expr vars are currently stale
+            stale_sel = sum(
+                1
+                for g in self.model.groups()
+                for v in g.variables
+                if (v.scope_key, v.name) in refresh_keys
+                and v.check_status == CheckStatus.CHANGED
+            )
+            if stale_sel:
+                self.refresh_selected_btn.setText(f"Refresh Selected ({stale_sel})")
+            else:
+                self.refresh_selected_btn.setText("Refresh Selected")
+        else:
+            self.refresh_selected_btn.setText("Refresh Selected")
+
+        if len(selected_vars) == 1 and not selected_groups:
+            entry = selected_vars[0]
+            can_override = any(
+                t.kind.rank > entry.scope.kind.rank for t in targets
+            )
+            self.override_btn.setEnabled(can_override or entry.is_read_only)
+            self.edit_btn.setEnabled(not entry.is_read_only)
+        else:
+            self.override_btn.setEnabled(False)
+            self.edit_btn.setEnabled(False)
+
+        writable_selected = [v for v in selected_vars if not v.is_read_only]
+        self.remove_btn.setEnabled(bool(writable_selected))
+        if len(writable_selected) == 1 and writable_selected[0].overrides_parent:
             self.remove_btn.setText("Revert")
             self.remove_btn.setIcon(theme_icon("mActionUndo.svg"))
         else:
             self.remove_btn.setText("Remove")
             self.remove_btn.setIcon(theme_icon("symbologyRemove.svg"))
 
-    def _on_inline_value_edited(self, name: str, new_value: str) -> None:
-        target = self.current_target()
-        if not target.is_valid():
+    def _on_inline_value_edited(
+        self, scope_key: str, name: str, new_value: str
+    ) -> None:
+        target = next(
+            (t for t in self.available_writable_targets() if t.key() == scope_key),
+            None,
+        )
+        if target is None or not target.is_valid():
             return
         self.engine.set_static_variable(target, name, new_value)
         self._trigger_canvas_or_layout_refresh(target)
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
-    def _on_double_clicked(self, index: QModelIndex) -> None:
-        if not index.isValid():
+    def _on_double_clicked(self, proxy_index: QModelIndex) -> None:
+        if not proxy_index.isValid():
             return
-        source_idx = self.proxy_model.mapToSource(index)
-        entry = self.model.entry_at(source_idx.row())
+        src_idx = self.proxy_model.mapToSource(proxy_index)
+        entry = self.model.entry_at_index(src_idx)
         if entry is None:
             return
-        # Allow inline editor on static target Value column
         if (
-            source_idx.column() == VariableTableModel.COL_VALUE
-            and entry.defined_in_target
+            src_idx.column() == VariableTreeModel.COL_VALUE
             and not entry.is_read_only
             and not entry.is_expression
         ):
             return
-        if entry.defined_in_target:
-            self.edit_selected_variable()
-        else:
+        if entry.is_read_only:
             self.override_selected_variable()
+        else:
+            self.edit_selected_variable()
 
-    def add_variable_dialog(self) -> None:
-        target = self.current_target()
+    def add_variable_dialog(
+        self, initial_target: Optional[ScopeTarget] = None
+    ) -> None:
         targets = self.available_writable_targets()
-        if not target.is_valid() and targets:
-            target = targets[0]
-        if not target.is_valid():
+        if not targets:
             return
-
+        target = initial_target or self._default_target_for_add()
         dlg = VariableEditDialog(
             available_targets=targets,
             initial_target=target,
@@ -839,25 +967,28 @@ class VariablePanelWidget(QWidget):
     def override_selected_variable(
         self, override_target: Optional[ScopeTarget] = None
     ) -> None:
-        entry = self._selected_entry()
-        if entry is None:
+        selected = self._selected_variables()
+        if not selected:
             return
-        target = override_target or self.current_target()
+        entry = selected[0]
         targets = self.available_writable_targets()
+        if not targets:
+            return
+        target = override_target or self._default_override_target(entry)
         if not target.is_valid():
             return
 
         note = (
             f"Creating an override for @{entry.name} "
-            f"(currently defined at {entry.effective_scope_label} = "
-            f"{entry.effective_value or '(empty)'})."
+            f"(currently defined at {entry.scope.short_label()} = "
+            f"{entry.value or '(empty)'})."
         )
         dlg = VariableEditDialog(
             available_targets=targets,
             initial_target=target,
             engine=self.engine,
             name=entry.name,
-            static_value=entry.effective_value,
+            static_value=entry.value,
             expression=entry.expression or "",
             lock_name=True,
             override_note=note,
@@ -867,22 +998,22 @@ class VariablePanelWidget(QWidget):
             self._apply_dialog_result(dlg)
 
     def edit_selected_variable(self) -> None:
-        entry = self._selected_entry()
-        if entry is None:
+        selected = self._selected_variables()
+        if not selected:
             return
-        if not entry.defined_in_target:
+        entry = selected[0]
+        if entry.is_read_only:
             self.override_selected_variable()
             return
 
-        target = self.current_target()
         targets = self.available_writable_targets()
         dlg = VariableEditDialog(
             available_targets=targets,
-            initial_target=target,
+            initial_target=entry.scope,
             engine=self.engine,
             name=entry.name,
-            static_value=entry.effective_value,
-            expression=entry.target_expression or "",
+            static_value=entry.value,
+            expression=entry.expression or "",
             lock_name=True,
             parent=self,
         )
@@ -905,47 +1036,19 @@ class VariablePanelWidget(QWidget):
         else:
             self.engine.set_static_variable(chosen_target, name, dlg.static_value())
 
-        self._switch_to_target_if_needed(chosen_target)
+        self._expanded_keys[chosen_target.key()] = True
         self._trigger_canvas_or_layout_refresh(chosen_target)
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
-        self._reselect_by_name(name)
+        self.select_variable_row(chosen_target.key(), name)
 
-    def _switch_to_target_if_needed(self, chosen_target: ScopeTarget) -> None:
-        cur = self.current_target()
-        if cur.key() == chosen_target.key():
+    def remove_selected_variables(self) -> None:
+        writable = [v for v in self._selected_variables() if not v.is_read_only]
+        if not writable:
             return
-        self._block_target_signals = True
-        try:
-            idx = self.level_combo.findData(chosen_target.kind)
-            if idx >= 0:
-                self.level_combo.setCurrentIndex(idx)
-            self._update_subtarget_visibility()
-            if chosen_target.kind == ScopeKind.LAYER:
-                self._populate_layers(prefer_layer_id=chosen_target.obj.id())
-            elif chosen_target.kind == ScopeKind.LAYOUT_ITEM:
-                self._populate_layout_items(prefer_uuid=chosen_target.obj.uuid())
-        finally:
-            self._block_target_signals = False
-
-    def remove_selected_variable(self) -> None:
-        entry = self._selected_entry()
-        target = self.current_target()
-        if entry is None or not entry.defined_in_target or not target.is_valid():
-            return
-        self.engine.remove_variable(target, entry.name)
-        self._trigger_canvas_or_layout_refresh(target)
+        for entry in writable:
+            self.engine.remove_variable(entry.scope, entry.name)
+            self._trigger_canvas_or_layout_refresh(entry.scope)
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
-
-    def _refresh_single_variable(self, entry: VariableEntry) -> None:
-        chain = self._active_scope_chain()
-        matching = [t for t in chain if t.key() == entry.effective_scope_key]
-        if not matching:
-            return
-        self.engine.refresh_expressions(
-            matching, only_keys={(entry.effective_scope_key, entry.name)}
-        )
-        self._trigger_canvas_or_layout_refresh(matching[0])
-        self.reload_variables(auto_check=False)
 
     def _trigger_canvas_or_layout_refresh(self, target: ScopeTarget) -> None:
         if target.kind in (ScopeKind.LAYOUT, ScopeKind.LAYOUT_ITEM):
@@ -959,30 +1062,57 @@ class VariablePanelWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _on_context_menu(self, pos: QPoint) -> None:
-        index = self.table_view.indexAt(pos)
-        if not index.isValid():
+        proxy_idx = self.tree_view.indexAt(pos)
+        if not proxy_idx.isValid():
             return
-        self.table_view.selectRow(index.row())
-        entry = self._selected_entry()
+        sel_model = self.tree_view.selectionModel()
+        if sel_model is not None and not sel_model.isSelected(proxy_idx):
+            self.tree_view.setCurrentIndex(proxy_idx)
+
+        src_idx = self.proxy_model.mapToSource(proxy_idx)
+        group = self.model.group_at_index(src_idx)
+        entry = self.model.entry_at_index(src_idx)
+
+        menu = QMenu(self)
+
+        if group is not None:
+            add_act = menu.addAction(
+                theme_icon("symbologyAdd.svg"), f"Add Variable to {group.label}…"
+            )
+            add_act.triggered.connect(lambda: self.add_variable_dialog(group.scope))
+            if group.expression_count > 0:
+                ref_lvl = menu.addAction(
+                    theme_icon("mActionRefresh.svg", OK_SVG),
+                    f"Refresh {group.scope.short_label()} Expressions",
+                )
+                ref_lvl.triggered.connect(self.refresh_selected_expressions)
+            menu.exec(self.tree_view.viewport().mapToGlobal(pos))
+            return
+
         if entry is None:
             return
 
-        menu = QMenu(self)
-        target = self.current_target()
         writable_targets = self.available_writable_targets()
+        refresh_keys = self._selected_refresh_keys()
 
-        if entry.defined_in_target:
+        if not entry.is_read_only:
             edit_act = menu.addAction(
                 theme_icon("symbologyEdit.svg", EXPRESSION_SVG), "Edit / Expression…"
             )
             edit_act.triggered.connect(self.edit_selected_variable)
 
-            if entry.is_expression:
-                ref_act = menu.addAction(
-                    theme_icon("mActionRefresh.svg", OK_SVG), "Refresh Value"
-                )
-                ref_act.triggered.connect(lambda: self._refresh_single_variable(entry))
+        if refresh_keys:
+            label = (
+                f"Refresh Selected ({len(refresh_keys)})"
+                if len(refresh_keys) > 1
+                else "Refresh Value"
+            )
+            ref_act = menu.addAction(
+                theme_icon("mActionRefresh.svg", OK_SVG), label
+            )
+            ref_act.triggered.connect(self.refresh_selected_expressions)
 
+        if not entry.is_read_only:
             rem_label = "Revert Override" if entry.overrides_parent else "Delete Variable"
             rem_icon = (
                 theme_icon("mActionUndo.svg")
@@ -990,20 +1120,18 @@ class VariablePanelWidget(QWidget):
                 else theme_icon("symbologyRemove.svg")
             )
             rem_act = menu.addAction(rem_icon, rem_label)
-            rem_act.triggered.connect(self.remove_selected_variable)
-        else:
-            if target.is_valid():
-                ovr_act = menu.addAction(
-                    theme_icon("mActionArrowDown.svg", OVERRIDE_SVG),
-                    f"Override at {target.short_label()}…",
-                )
-                ovr_act.triggered.connect(lambda: self.override_selected_variable(target))
+            rem_act.triggered.connect(self.remove_selected_variables)
 
-        if writable_targets:
+        override_targets = [
+            t
+            for t in writable_targets
+            if entry.is_read_only or t.kind.rank > entry.scope.kind.rank
+        ]
+        if override_targets:
             sub_menu = menu.addMenu(
                 theme_icon("mActionArrowDown.svg", OVERRIDE_SVG), "Override at Level"
             )
-            for wt in writable_targets:
+            for wt in override_targets:
                 act = sub_menu.addAction(wt.label())
                 act.triggered.connect(
                     lambda _checked=False, t=wt: self.override_selected_variable(t)
@@ -1018,7 +1146,7 @@ class VariablePanelWidget(QWidget):
         )
         copy_val = menu.addAction(theme_icon("mActionEditCopy.svg"), "Copy Value")
         copy_val.triggered.connect(
-            lambda: QApplication.clipboard().setText(entry.effective_value)
+            lambda: QApplication.clipboard().setText(entry.value)
         )
 
-        menu.exec(self.table_view.viewport().mapToGlobal(pos))
+        menu.exec(self.tree_view.viewport().mapToGlobal(pos))
