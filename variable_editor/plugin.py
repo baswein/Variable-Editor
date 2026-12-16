@@ -6,6 +6,7 @@ from typing import Optional
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QDockWidget, QMainWindow, QMenu
+from qgis.gui import QgsDockWidget
 
 from .compat import QAction, is_deleted
 from .core.engine import VariableEngine
@@ -43,7 +44,7 @@ class VariableEditorPlugin:
             iface=self.iface,
             engine=self.engine,
         )
-        self._main_dock = QDockWidget(self.PLUGIN_NAME, self.iface.mainWindow())
+        self._main_dock = QgsDockWidget(self.PLUGIN_NAME, self.iface.mainWindow())
         self._main_dock.setObjectName("VariableEditorMainDock")
         self._main_dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea
@@ -135,7 +136,7 @@ class VariableEditorPlugin:
             layout=designer.layout(),
             engine=self.engine,
         )
-        dock = QDockWidget(self.PLUGIN_NAME, designer.window())
+        dock = QgsDockWidget(self.PLUGIN_NAME, designer.window())
         dock.setObjectName("VariableEditorLayoutDock")
         dock.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea

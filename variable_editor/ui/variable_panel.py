@@ -1,19 +1,17 @@
-"""Dockable Variable Editor panel widget with expandable per-level groups."""
+"""Dockable Variable Editor panel widget using native QGIS controls."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-from qgis.PyQt.QtCore import QModelIndex, QPoint, Qt, QTimer
+from qgis.PyQt.QtCore import QItemSelectionModel, QModelIndex, QPoint, Qt, QTimer
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
-    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -24,11 +22,15 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import (
     QgsLayout,
     QgsLayoutItem,
-    QgsLayoutItemPage,
     QgsMapLayer,
     QgsProject,
     QgsSettings,
     QgsVectorLayer,
+)
+from qgis.gui import (
+    QgsFilterLineEdit,
+    QgsLayoutItemComboBox,
+    QgsMapLayerComboBox,
 )
 
 from ..compat import is_deleted
@@ -81,7 +83,6 @@ class VariablePanelWidget(QWidget):
         )
         self.engine = engine or VariableEngine()
         self._connected_layer: Optional[QgsMapLayer] = None
-        self._block_target_signals = False
         self._block_expand_tracking = False
         self._expanded_keys: dict[str, bool] = {}
         self._is_cleaned_up = False
@@ -105,30 +106,41 @@ class VariablePanelWidget(QWidget):
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
 
-        # 1. Contextual sub-target row (active Layer in main mode, Item in layout mode)
-        self.subtarget_row_widget = QWidget()
-        sub_row = QHBoxLayout(self.subtarget_row_widget)
-        sub_row.setContentsMargins(0, 0, 0, 0)
+        # 1. Native QGIS Layer or Layout Item selector
+        sub_row = QHBoxLayout()
         sub_row.setSpacing(6)
-        self.subtarget_label = QLabel("Layer:" if self.mode == "main" else "Item:")
-        self.subtarget_combo = QComboBox()
-        self.subtarget_combo.currentIndexChanged.connect(self._on_subtarget_changed)
+        sub_row.addWidget(QLabel("Layer:" if self.mode == "main" else "Item:"))
+
+        self.layer_combo: Optional[QgsMapLayerComboBox] = None
+        self.item_combo: Optional[QgsLayoutItemComboBox] = None
+
+        if self.mode == "main":
+            self.layer_combo = QgsMapLayerComboBox(self)
+            self.layer_combo.setProject(self._project)
+            self.layer_combo.setAllowEmptyLayer(False)
+            self.layer_combo.layerChanged.connect(self._on_layer_combo_changed)
+            sub_row.addWidget(self.layer_combo, 1)
+        else:
+            self.item_combo = QgsLayoutItemComboBox(self, self._layout)
+            self.item_combo.setAllowEmptyItem(False)
+            self.item_combo.itemChanged.connect(self._on_item_combo_changed)
+            sub_row.addWidget(self.item_combo, 1)
+
         self.follow_checkbox = QCheckBox(
             "Follow active" if self.mode == "main" else "Follow selection"
         )
         self.follow_checkbox.setChecked(True)
         self.follow_checkbox.toggled.connect(self._on_follow_toggled)
-        sub_row.addWidget(self.subtarget_label)
-        sub_row.addWidget(self.subtarget_combo, 1)
         sub_row.addWidget(self.follow_checkbox)
-        root.addWidget(self.subtarget_row_widget)
+        root.addLayout(sub_row)
 
-        # 2. Filter & visibility toggles row
+        # 2. Native QGIS filter line edit & visibility toggles
         filter_row = QHBoxLayout()
         filter_row.setSpacing(6)
-        self.search_edit = QLineEdit()
+        self.search_edit = QgsFilterLineEdit(self)
         self.search_edit.setPlaceholderText("Filter variables…")
-        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setShowSearchIcon(True)
+        self.search_edit.setShowClearButton(True)
         filter_row.addWidget(self.search_edit, 1)
 
         settings = QgsSettings()
@@ -156,11 +168,11 @@ class VariablePanelWidget(QWidget):
         self.proxy_model.setSourceModel(self.model)
         self.proxy_model.set_show_builtin(show_builtin_default)
 
-        self.search_edit.textChanged.connect(self._on_filter_changed)
+        self.search_edit.valueChanged.connect(self._on_filter_changed)
         self.show_builtin_checkbox.toggled.connect(self._on_show_builtin_toggled)
         self.only_changed_checkbox.toggled.connect(self._on_only_changed_toggled)
 
-        self.tree_view = QTreeView()
+        self.tree_view = QTreeView(self)
         self.tree_view.setModel(self.proxy_model)
         self.tree_view.setAlternatingRowColors(True)
         self.tree_view.setUniformRowHeights(True)
@@ -221,7 +233,7 @@ class VariablePanelWidget(QWidget):
         btn_row.addWidget(self.remove_btn)
         root.addLayout(btn_row)
 
-        # 5. Expression Check & Refresh bar (status + Auto-check + Check + Refresh Selected + Refresh All)
+        # 5. Expression Check & Refresh bar
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.status_label = QLabel("No expression variables")
@@ -276,8 +288,6 @@ class VariablePanelWidget(QWidget):
     def _connect_signals(self) -> None:
         if self._project is not None and not is_deleted(self._project):
             self._project.customVariablesChanged.connect(self._on_project_vars_changed)
-            self._project.layersAdded.connect(self._on_layers_changed)
-            self._project.layersRemoved.connect(self._on_layers_changed)
 
         if self.mode == "main" and self.iface is not None:
             try:
@@ -289,11 +299,6 @@ class VariablePanelWidget(QWidget):
             self._layout.variablesChanged.connect(self._on_layout_vars_changed)
             self._layout.selectionChanged.connect(self._on_layout_selection_changed)
             self._layout.changed.connect(self._schedule_auto_check)
-            items_model = self._layout.itemsModel()
-            if items_model is not None and not is_deleted(items_model):
-                items_model.rowsInserted.connect(self._on_layout_items_changed)
-                items_model.rowsRemoved.connect(self._on_layout_items_changed)
-                items_model.dataChanged.connect(self._on_layout_items_changed)
 
     def cleanup(self) -> None:
         """Disconnect signals cleanly before unloading or closing."""
@@ -303,16 +308,25 @@ class VariablePanelWidget(QWidget):
         self._check_timer.stop()
         self._disconnect_layer_signals()
 
+        if self.layer_combo is not None and not is_deleted(self.layer_combo):
+            try:
+                self.layer_combo.layerChanged.disconnect(self._on_layer_combo_changed)
+            except Exception:
+                pass
+
+        if self.item_combo is not None and not is_deleted(self.item_combo):
+            try:
+                self.item_combo.itemChanged.disconnect(self._on_item_combo_changed)
+            except Exception:
+                pass
+
         if self._project is not None and not is_deleted(self._project):
-            for sig, slot in (
-                (self._project.customVariablesChanged, self._on_project_vars_changed),
-                (self._project.layersAdded, self._on_layers_changed),
-                (self._project.layersRemoved, self._on_layers_changed),
-            ):
-                try:
-                    sig.disconnect(slot)
-                except Exception:
-                    pass
+            try:
+                self._project.customVariablesChanged.disconnect(
+                    self._on_project_vars_changed
+                )
+            except Exception:
+                pass
 
         if self.mode == "main" and self.iface is not None:
             try:
@@ -330,17 +344,6 @@ class VariablePanelWidget(QWidget):
                     sig.disconnect(slot)
                 except Exception:
                     pass
-            items_model = self._layout.itemsModel()
-            if items_model is not None and not is_deleted(items_model):
-                for sig, slot in (
-                    (items_model.rowsInserted, self._on_layout_items_changed),
-                    (items_model.rowsRemoved, self._on_layout_items_changed),
-                    (items_model.dataChanged, self._on_layout_items_changed),
-                ):
-                    try:
-                        sig.disconnect(slot)
-                    except Exception:
-                        pass
 
     def _connect_layer_signals(self, layer: Optional[QgsMapLayer]) -> None:
         if layer is self._connected_layer:
@@ -381,89 +384,20 @@ class VariablePanelWidget(QWidget):
                         pass
 
     # ------------------------------------------------------------------
-    # Scope target & sub-target population
+    # Scope target & sub-target helpers
     # ------------------------------------------------------------------
 
     def _initialize_target_selection(self) -> None:
-        self._block_target_signals = True
-        try:
-            if self.mode == "main":
-                self._populate_layers()
-                lyr = self.subtarget_combo.currentData()
-                self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
-            else:
-                self._populate_layout_items()
-        finally:
-            self._block_target_signals = False
-
-    def _populate_layers(self, prefer_layer_id: Optional[str] = None) -> None:
-        self._block_target_signals = True
-        try:
-            prev_id = prefer_layer_id
-            if prev_id is None:
-                cur = self.subtarget_combo.currentData()
-                if isinstance(cur, QgsMapLayer) and not is_deleted(cur):
-                    prev_id = cur.id()
-
-            self.subtarget_combo.clear()
-            layers = list(self._project.mapLayers().values()) if self._project else []
-            layers.sort(key=lambda lyr: lyr.name().lower())
-            target_idx = 0
+        if self.mode == "main" and self.layer_combo is not None:
             active = self.iface.activeLayer() if self.iface is not None else None
-            active_id = (
-                active.id() if active is not None and not is_deleted(active) else None
-            )
-
-            for idx, lyr in enumerate(layers):
-                self.subtarget_combo.addItem(lyr.name(), lyr)
-                if prev_id and lyr.id() == prev_id:
-                    target_idx = idx
-                elif prev_id is None and active_id and lyr.id() == active_id:
-                    target_idx = idx
-
-            if self.subtarget_combo.count() > 0:
-                self.subtarget_combo.setCurrentIndex(target_idx)
-        finally:
-            self._block_target_signals = False
-
-    def _populate_layout_items(self, prefer_uuid: Optional[str] = None) -> None:
-        self._block_target_signals = True
-        try:
-            prev_uuid = prefer_uuid
-            if prev_uuid is None:
-                cur = self.subtarget_combo.currentData()
-                if isinstance(cur, QgsLayoutItem) and not is_deleted(cur):
-                    prev_uuid = cur.uuid()
-
-            self.subtarget_combo.clear()
-            if self._layout is None or is_deleted(self._layout):
-                return
-
-            items = [
-                it
-                for it in self._layout.items()
-                if isinstance(it, QgsLayoutItem) and not isinstance(it, QgsLayoutItemPage)
-            ]
-            items.sort(key=lambda it: it.displayName().lower())
-
-            selected = self._layout.selectedLayoutItems()
-            selected_uuid = selected[0].uuid() if selected else None
-
-            target_idx = 0
-            for idx, item in enumerate(items):
-                label = item.displayName()
-                if item.id() and item.id() != label:
-                    label = f"{label} ({item.id()})"
-                self.subtarget_combo.addItem(label, item)
-                if prev_uuid and item.uuid() == prev_uuid:
-                    target_idx = idx
-                elif prev_uuid is None and selected_uuid and item.uuid() == selected_uuid:
-                    target_idx = idx
-
-            if self.subtarget_combo.count() > 0:
-                self.subtarget_combo.setCurrentIndex(target_idx)
-        finally:
-            self._block_target_signals = False
+            if active is not None and not is_deleted(active):
+                self.layer_combo.setLayer(active)
+            self._connect_layer_signals(self.layer_combo.currentLayer())
+        elif self.mode == "layout" and self.item_combo is not None:
+            if self._layout is not None and not is_deleted(self._layout):
+                selected = self._layout.selectedLayoutItems()
+                if selected:
+                    self.item_combo.setItem(selected[0])
 
     def available_writable_targets(self) -> list[ScopeTarget]:
         """Return visible writable ScopeTargets ordered broadest -> narrowest."""
@@ -472,35 +406,34 @@ class VariablePanelWidget(QWidget):
             ScopeTarget.project_scope(self._project),
         ]
         if self.mode == "main":
-            lyr = self.subtarget_combo.currentData()
-            if isinstance(lyr, QgsMapLayer) and not is_deleted(lyr):
+            lyr = self.layer_combo.currentLayer() if self.layer_combo else None
+            if lyr is not None and not is_deleted(lyr):
                 targets.append(ScopeTarget.layer_scope(lyr))
         else:
             if self._layout is not None and not is_deleted(self._layout):
                 targets.append(ScopeTarget.layout_scope(self._layout))
-            item = self.subtarget_combo.currentData()
-            if isinstance(item, QgsLayoutItem) and not is_deleted(item):
+            item = self.item_combo.currentItem() if self.item_combo else None
+            if item is not None and not is_deleted(item):
                 targets.append(ScopeTarget.layout_item_scope(item))
         return [t for t in targets if t.is_valid()]
 
     def select_layer(self, layer_id: str) -> None:
         """Programmatically select a Layer sub-target by layer ID."""
-        for idx in range(self.subtarget_combo.count()):
-            lyr = self.subtarget_combo.itemData(idx)
-            if isinstance(lyr, QgsMapLayer) and lyr.id() == layer_id:
-                self.subtarget_combo.setCurrentIndex(idx)
-                return
+        if self.layer_combo is None or self._project is None:
+            return
+        lyr = self._project.mapLayer(layer_id)
+        if lyr is not None:
+            self.layer_combo.setLayer(lyr)
 
     def select_layout_item(self, item_uuid: str) -> None:
         """Programmatically select a Layout Item sub-target by UUID."""
-        for idx in range(self.subtarget_combo.count()):
-            item = self.subtarget_combo.itemData(idx)
-            if isinstance(item, QgsLayoutItem) and item.uuid() == item_uuid:
-                self.subtarget_combo.setCurrentIndex(idx)
-                return
+        if self.item_combo is None or self._layout is None:
+            return
+        item = self._layout.itemByUuid(item_uuid)
+        if item is not None:
+            self.item_combo.setItem(item)
 
     def _default_target_for_add(self) -> ScopeTarget:
-        """Choose default target based on selection, falling back to narrowest level."""
         selected_groups = self._selected_groups()
         if selected_groups:
             return selected_groups[0].scope
@@ -511,7 +444,6 @@ class VariablePanelWidget(QWidget):
         return targets[-1] if targets else ScopeTarget.project_scope(self._project)
 
     def _default_override_target(self, entry: ScopedVariableEntry) -> ScopeTarget:
-        """Pick the narrowest writable scope narrower than `entry.scope` (or narrowest)."""
         targets = self.available_writable_targets()
         narrower = [t for t in targets if t.kind.rank > entry.scope.kind.rank]
         if narrower:
@@ -522,12 +454,15 @@ class VariablePanelWidget(QWidget):
     # Event handlers
     # ------------------------------------------------------------------
 
-    def _on_subtarget_changed(self) -> None:
-        if self._block_target_signals:
+    def _on_layer_combo_changed(self, layer: Optional[QgsMapLayer]) -> None:
+        if self._is_cleaned_up or is_deleted(self):
             return
-        if self.mode == "main":
-            lyr = self.subtarget_combo.currentData()
-            self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
+        self._connect_layer_signals(layer)
+        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+
+    def _on_item_combo_changed(self, _item: Optional[QgsLayoutItem]) -> None:
+        if self._is_cleaned_up or is_deleted(self):
+            return
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_follow_toggled(self, checked: bool) -> None:
@@ -539,42 +474,39 @@ class VariablePanelWidget(QWidget):
             self._on_layout_selection_changed()
 
     def _on_active_layer_changed(self, layer: Optional[QgsMapLayer]) -> None:
-        if not self.follow_checkbox.isChecked():
+        if self._is_cleaned_up or not self.follow_checkbox.isChecked():
             return
-        if layer is not None and not is_deleted(layer):
-            self._populate_layers(prefer_layer_id=layer.id())
-            self._connect_layer_signals(layer)
-            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
-
-    def _on_layers_changed(self, *_args) -> None:
-        self._populate_layers()
-        if self.mode == "main":
-            lyr = self.subtarget_combo.currentData()
-            self._connect_layer_signals(lyr if isinstance(lyr, QgsMapLayer) else None)
-        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+        if self.layer_combo is not None and layer is not None and not is_deleted(layer):
+            self.layer_combo.setLayer(layer)
 
     def _on_layout_selection_changed(self) -> None:
-        if self._layout is None or is_deleted(self._layout):
-            return
-        if not self.follow_checkbox.isChecked():
+        if (
+            self._is_cleaned_up
+            or self._layout is None
+            or is_deleted(self._layout)
+            or self.item_combo is None
+            or not self.follow_checkbox.isChecked()
+        ):
             return
         selected = self._layout.selectedLayoutItems()
         if selected:
-            self._populate_layout_items(prefer_uuid=selected[0].uuid())
-            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
-
-    def _on_layout_items_changed(self, *_args) -> None:
-        self._populate_layout_items()
-        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+            self.item_combo.setItem(selected[0])
 
     def _on_project_vars_changed(self) -> None:
-        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+        if not self._is_cleaned_up:
+            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layout_vars_changed(self) -> None:
-        self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
+        if not self._is_cleaned_up:
+            self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layer_data_changed(self, key: str = "") -> None:
-        if key in ("variableNames", "variableValues", "variable_editor/expressions", ""):
+        if not self._is_cleaned_up and key in (
+            "variableNames",
+            "variableValues",
+            "variable_editor/expressions",
+            "",
+        ):
             self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_filter_changed(self, text: str) -> None:
@@ -641,7 +573,7 @@ class VariablePanelWidget(QWidget):
         self._block_expand_tracking = True
         try:
             filtering = bool(
-                self.search_edit.text().strip()
+                self.search_edit.value().strip()
                 or self.only_changed_checkbox.isChecked()
             )
             for row in range(self.proxy_model.rowCount()):
@@ -805,8 +737,6 @@ class VariablePanelWidget(QWidget):
         if sel_model is None:
             return
 
-        from qgis.PyQt.QtCore import QItemSelectionModel
-
         flags = (
             QItemSelectionModel.SelectionFlag.Select
             | QItemSelectionModel.SelectionFlag.Rows
@@ -840,8 +770,6 @@ class VariablePanelWidget(QWidget):
         sel_model = self.tree_view.selectionModel()
         if sel_model is None:
             return False
-        from qgis.PyQt.QtCore import QItemSelectionModel
-
         flags = (
             QItemSelectionModel.SelectionFlag.ClearAndSelect
             if clear_existing
@@ -861,8 +789,6 @@ class VariablePanelWidget(QWidget):
         sel_model = self.tree_view.selectionModel()
         if sel_model is None:
             return False
-        from qgis.PyQt.QtCore import QItemSelectionModel
-
         flags = (
             QItemSelectionModel.SelectionFlag.ClearAndSelect
             if clear_existing
@@ -879,10 +805,8 @@ class VariablePanelWidget(QWidget):
         selected_groups = self._selected_groups()
         refresh_keys = self._selected_refresh_keys()
 
-        # Refresh Selected enabled when >=1 expression variable or group with expr vars is selected
         self.refresh_selected_btn.setEnabled(bool(refresh_keys))
         if refresh_keys:
-            # Count how many of the selected expr vars are currently stale
             stale_sel = sum(
                 1
                 for g in self.model.groups()

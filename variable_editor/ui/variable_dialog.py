@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Optional
 
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtGui import QFontDatabase
 from qgis.PyQt.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -17,16 +16,29 @@ from qgis.PyQt.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QRadioButton,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import QgsVectorLayer
-from qgis.gui import QgsExpressionBuilderDialog
+from qgis.core import (
+    QgsExpressionContext,
+    QgsExpressionContextGenerator,
+    QgsVectorLayer,
+)
+from qgis.gui import QgsExpressionLineEdit
 
 from ..core.engine import VariableEngine
 from ..core.scopes import ScopeKind, ScopeTarget
-from .icons import EXPRESSION_SVG, theme_icon
+
+
+class _TargetContextGenerator(QgsExpressionContextGenerator):
+    """Supplies the active target scope's QgsExpressionContext to QgsExpressionLineEdit."""
+
+    def __init__(self, dialog: "VariableEditDialog") -> None:
+        super().__init__()
+        self._dialog = dialog
+
+    def createExpressionContext(self) -> QgsExpressionContext:
+        return self._dialog.current_target().create_expression_context()
 
 
 class VariableEditDialog(QDialog):
@@ -50,9 +62,12 @@ class VariableEditDialog(QDialog):
             self._targets = [initial_target]
         self._engine = engine
         self._lock_name = lock_name
+        self._context_generator = _TargetContextGenerator(self)
 
-        title = "Override Variable" if lock_name and override_note else (
-            "Edit Variable" if lock_name else "Add Variable"
+        title = (
+            "Override Variable"
+            if lock_name and override_note
+            else ("Edit Variable" if lock_name else "Add Variable")
         )
         self.setWindowTitle(title)
         self.setMinimumWidth(460)
@@ -79,7 +94,7 @@ class VariableEditDialog(QDialog):
             if tgt.key() == initial_target.key():
                 selected_idx = idx
         self.target_combo.setCurrentIndex(selected_idx)
-        self.target_combo.currentIndexChanged.connect(self._update_preview)
+        self.target_combo.currentIndexChanged.connect(self._on_target_changed)
         form.addRow("Target Level:", self.target_combo)
 
         # Variable Name
@@ -108,24 +123,16 @@ class VariableEditDialog(QDialog):
         self.value_edit.setPlaceholderText("Enter static variable value")
         form.addRow("Value:", self.value_edit)
 
-        # Expression field + Builder button
-        expr_row = QWidget()
-        expr_layout = QHBoxLayout(expr_row)
-        expr_layout.setContentsMargins(0, 0, 0, 0)
-        self.expr_edit = QLineEdit(expression)
-        self.expr_edit.setPlaceholderText("e.g. 'Project: ' || @project_title")
-        mono_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        self.expr_edit.setFont(mono_font)
-        self.expr_edit.textChanged.connect(self._update_preview)
-
-        self.builder_btn = QToolButton()
-        self.builder_btn.setIcon(theme_icon("mIconExpression.svg", EXPRESSION_SVG))
-        self.builder_btn.setToolTip("Expression Dialog")
-        self.builder_btn.clicked.connect(self._open_expression_builder)
-
-        expr_layout.addWidget(self.expr_edit, 1)
-        expr_layout.addWidget(self.builder_btn)
-        form.addRow("Expression:", expr_row)
+        # Native QGIS expression line edit (includes built-in builder button & validation)
+        self.expr_edit = QgsExpressionLineEdit(self)
+        self.expr_edit.registerExpressionContextGenerator(self._context_generator)
+        self.expr_edit.setExpressionDialogTitle(
+            f"Expression for {name or 'variable'}"
+        )
+        if expression:
+            self.expr_edit.setExpression(expression)
+        self.expr_edit.expressionChanged.connect(self._update_preview)
+        form.addRow("Expression:", self.expr_edit)
 
         # Live expression preview
         self.preview_label = QLabel("")
@@ -152,8 +159,8 @@ class VariableEditDialog(QDialog):
             self.expr_radio.setChecked(True)
         else:
             self.static_radio.setChecked(True)
+        self._on_target_changed()
         self._sync_mode_ui()
-        self._update_preview()
 
     def current_target(self) -> ScopeTarget:
         tgt = self.target_combo.currentData()
@@ -169,13 +176,22 @@ class VariableEditDialog(QDialog):
         return self.value_edit.text()
 
     def expression_text(self) -> str:
-        return self.expr_edit.text().strip()
+        return self.expr_edit.expression().strip()
+
+    def _on_target_changed(self) -> None:
+        target = self.current_target()
+        layer = (
+            target.obj
+            if target.kind == ScopeKind.LAYER and isinstance(target.obj, QgsVectorLayer)
+            else None
+        )
+        self.expr_edit.setLayer(layer)
+        self._update_preview()
 
     def _sync_mode_ui(self) -> None:
         is_expr = self.expr_radio.isChecked()
         self.value_edit.setEnabled(not is_expr)
         self.expr_edit.setEnabled(is_expr)
-        self.builder_btn.setEnabled(is_expr)
         self.preview_label.setVisible(is_expr)
         if is_expr:
             self._update_preview()
@@ -183,7 +199,7 @@ class VariableEditDialog(QDialog):
     def _update_preview(self) -> None:
         if not self.expr_radio.isChecked():
             return
-        expr_text = self.expr_edit.text().strip()
+        expr_text = self.expression_text()
         if not expr_text:
             self.preview_label.setStyleSheet("color: #6b7280;")
             self.preview_label.setText("(enter an expression)")
@@ -197,21 +213,6 @@ class VariableEditDialog(QDialog):
             self.preview_label.setStyleSheet("color: #b91c1c;")
             self.preview_label.setText(f"Error: {err}")
 
-    def _open_expression_builder(self) -> None:
-        target = self.current_target()
-        layer = (
-            target.obj
-            if target.kind == ScopeKind.LAYER and isinstance(target.obj, QgsVectorLayer)
-            else None
-        )
-        ctx = target.create_expression_context()
-        dlg = QgsExpressionBuilderDialog(
-            layer, self.expr_edit.text(), self, "generic", ctx
-        )
-        dlg.setWindowTitle(f"Expression for {self.variable_name() or 'variable'}")
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.expr_edit.setText(dlg.expressionText())
-
     def _on_accept(self) -> None:
         name = self.variable_name()
         if not name:
@@ -222,7 +223,9 @@ class VariableEditDialog(QDialog):
             return
         if self.is_expression_mode() and not self.expression_text():
             QMessageBox.warning(
-                self, "Missing Expression", "Please enter an expression or switch to Static Value."
+                self,
+                "Missing Expression",
+                "Please enter an expression or switch to Static Value.",
             )
             self.expr_edit.setFocus()
             return

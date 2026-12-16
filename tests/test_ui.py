@@ -15,6 +15,14 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from qgis.gui import (
+    QgsDockWidget,
+    QgsExpressionLineEdit,
+    QgsFilterLineEdit,
+    QgsLayoutItemComboBox,
+    QgsMapLayerComboBox,
+)
+
 from variable_editor import classFactory
 from variable_editor.core.engine import VariableEngine
 from variable_editor.core.scopes import ScopeTarget
@@ -53,6 +61,8 @@ class TestVariableUI(unittest.TestCase):
             engine=self.engine,
         )
         try:
+            self.assertIsInstance(panel.layer_combo, QgsMapLayerComboBox)
+            self.assertIsInstance(panel.search_edit, QgsFilterLineEdit)
             panel.auto_check_checkbox.setChecked(False)
             p_tgt = ScopeTarget.project_scope(self.project)
             lyr_tgt = ScopeTarget.layer_scope(self.layer)
@@ -142,6 +152,8 @@ class TestVariableUI(unittest.TestCase):
             engine=self.engine,
         )
         try:
+            self.assertIsInstance(panel.item_combo, QgsLayoutItemComboBox)
+            self.assertIsInstance(panel.search_edit, QgsFilterLineEdit)
             panel.auto_check_checkbox.setChecked(False)
             itm_tgt = ScopeTarget.layout_item_scope(self.label)
 
@@ -198,6 +210,7 @@ class TestVariableUI(unittest.TestCase):
             lock_name=True,
             override_note="Overriding from Project",
         )
+        self.assertIsInstance(dlg.expr_edit, QgsExpressionLineEdit)
         self.assertTrue(dlg.is_expression_mode())
         self.assertEqual(dlg.current_target().key(), lay_tgt.key())
         self.assertEqual(dlg.preview_label.text(), "5")
@@ -280,12 +293,13 @@ class TestVariableUI(unittest.TestCase):
         plugin = classFactory(iface)
         plugin.initGui()
 
-        self.assertIsNotNone(plugin._main_dock)
+        self.assertIsInstance(plugin._main_dock, QgsDockWidget)
         self.assertEqual(len(plugin._layout_docks), 1)
         self.assertEqual(len(iface._toolbar_icons), 1)
         self.assertEqual(len(iface._plugin_menus), 1)
 
         _designer, layout_dock, _panel, _menu, toggle_act = plugin._layout_docks[id(designer1)]
+        self.assertIsInstance(layout_dock, QgsDockWidget)
         self.assertIn(layout_dock, designer1._win.tabifiedDockWidgets(designer1._item_dock))
         self.assertIn(toggle_act, designer1._panels_menu.actions())
 
