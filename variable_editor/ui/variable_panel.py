@@ -9,15 +9,19 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
     QMessageBox,
-    QPushButton,
+    QSizePolicy,
+    QToolBar,
+    QToolButton,
     QTreeView,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 from qgis.core import (
     QgsLayout,
@@ -33,7 +37,7 @@ from qgis.gui import (
     QgsMapLayerComboBox,
 )
 
-from ..compat import is_deleted
+from ..compat import QAction, is_deleted
 from ..core.engine import (
     CheckStatus,
     ScopeGroup,
@@ -43,9 +47,11 @@ from ..core.engine import (
 from ..core.scopes import ScopeKind, ScopeTarget
 from .icons import (
     CHANGED_SVG,
+    DOCK_ICON_SIZE,
     EXPRESSION_SVG,
     OK_SVG,
     OVERRIDE_SVG,
+    status_colors,
     theme_icon,
 )
 from .variable_dialog import VariableEditDialog
@@ -104,9 +110,25 @@ class VariablePanelWidget(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(6)
+        root.setSpacing(4)
 
-        # 1. Native QGIS Layer or Layout Item selector
+        root.addLayout(self._build_target_row())
+        root.addLayout(self._build_filter_row())
+        root.addWidget(self._build_tree_view(), 1)
+        root.addWidget(self._build_action_toolbar())
+        root.addLayout(self._build_status_row())
+        root.addWidget(self._build_refresh_toolbar())
+
+    def _configure_narrow_combo(self, combo: QComboBox) -> None:
+        combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        combo.setMinimumContentsLength(6)
+        combo.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+
+    def _build_target_row(self) -> QHBoxLayout:
         sub_row = QHBoxLayout()
         sub_row.setSpacing(6)
         sub_row.addWidget(QLabel("Layer:" if self.mode == "main" else "Item:"))
@@ -118,59 +140,97 @@ class VariablePanelWidget(QWidget):
             self.layer_combo = QgsMapLayerComboBox(self)
             self.layer_combo.setProject(self._project)
             self.layer_combo.setAllowEmptyLayer(False)
+            self._configure_narrow_combo(self.layer_combo)
             self.layer_combo.layerChanged.connect(self._on_layer_combo_changed)
             sub_row.addWidget(self.layer_combo, 1)
         else:
             self.item_combo = QgsLayoutItemComboBox(self, self._layout)
             self.item_combo.setAllowEmptyItem(False)
+            self._configure_narrow_combo(self.item_combo)
             self.item_combo.itemChanged.connect(self._on_item_combo_changed)
             sub_row.addWidget(self.item_combo, 1)
 
         self.follow_checkbox = QCheckBox(
-            "Follow active" if self.mode == "main" else "Follow selection"
+            "Follow" if self.mode == "main" else "Follow"
+        )
+        self.follow_checkbox.setToolTip(
+            "Follow active layer"
+            if self.mode == "main"
+            else "Follow selected layout item"
         )
         self.follow_checkbox.setChecked(True)
         self.follow_checkbox.toggled.connect(self._on_follow_toggled)
         sub_row.addWidget(self.follow_checkbox)
-        root.addLayout(sub_row)
+        return sub_row
 
-        # 2. Native QGIS filter line edit & visibility toggles
+    def _build_filter_row(self) -> QHBoxLayout:
         filter_row = QHBoxLayout()
-        filter_row.setSpacing(6)
+        filter_row.setSpacing(4)
+
         self.search_edit = QgsFilterLineEdit(self)
         self.search_edit.setPlaceholderText("Filter variables…")
         self.search_edit.setShowSearchIcon(True)
         self.search_edit.setShowClearButton(True)
+        self.search_edit.valueChanged.connect(self._on_filter_changed)
         filter_row.addWidget(self.search_edit, 1)
 
         settings = QgsSettings()
         show_builtin_default = bool(
             settings.value(_SHOW_BUILTIN_SETTINGS_KEY, False, type=bool)
         )
-        self.show_builtin_checkbox = QCheckBox("Built-in")
+        auto_check_default = bool(
+            settings.value(_AUTO_CHECK_SETTINGS_KEY, True, type=bool)
+        )
+
+        # Tuck secondary toggles into a compact InstantPopup options menu
+        self.options_btn = QToolButton(self)
+        self.options_btn.setIcon(theme_icon("mActionOptions.svg"))
+        self.options_btn.setIconSize(DOCK_ICON_SIZE)
+        self.options_btn.setAutoRaise(True)
+        self.options_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.options_btn.setToolTip("Filter and expression check options")
+
+        options_menu = QMenu(self.options_btn)
+        self.show_builtin_checkbox = QCheckBox("Show built-in variables", options_menu)
         self.show_builtin_checkbox.setToolTip(
             "Show read-only built-in QGIS variables so you can inspect or override them"
         )
         self.show_builtin_checkbox.setChecked(show_builtin_default)
-        filter_row.addWidget(self.show_builtin_checkbox)
+        self.show_builtin_checkbox.toggled.connect(self._on_show_builtin_toggled)
 
-        self.only_changed_checkbox = QCheckBox("Only changed")
+        self.only_changed_checkbox = QCheckBox("Only changed expressions", options_menu)
         self.only_changed_checkbox.setToolTip(
             "Show only expression variables whose value has changed"
         )
-        filter_row.addWidget(self.only_changed_checkbox)
-        root.addLayout(filter_row)
+        self.only_changed_checkbox.toggled.connect(self._on_only_changed_toggled)
 
-        # 3. Expandable per-level Tree View
+        self.auto_check_checkbox = QCheckBox("Auto-check expressions", options_menu)
+        self.auto_check_checkbox.setToolTip(
+            "Automatically check expression variables when project, layers, or layout change"
+        )
+        self.auto_check_checkbox.setChecked(auto_check_default)
+        self.auto_check_checkbox.toggled.connect(self._on_auto_check_toggled)
+
+        for cb in (
+            self.show_builtin_checkbox,
+            self.only_changed_checkbox,
+            self.auto_check_checkbox,
+        ):
+            cb.setContentsMargins(6, 3, 6, 3)
+            act = QWidgetAction(options_menu)
+            act.setDefaultWidget(cb)
+            options_menu.addAction(act)
+
+        self.options_btn.setMenu(options_menu)
+        filter_row.addWidget(self.options_btn)
+        return filter_row
+
+    def _build_tree_view(self) -> QTreeView:
         self.model = VariableTreeModel(self)
         self.model.valueEdited.connect(self._on_inline_value_edited)
         self.proxy_model = VariableTreeFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
-        self.proxy_model.set_show_builtin(show_builtin_default)
-
-        self.search_edit.valueChanged.connect(self._on_filter_changed)
-        self.show_builtin_checkbox.toggled.connect(self._on_show_builtin_toggled)
-        self.only_changed_checkbox.toggled.connect(self._on_only_changed_toggled)
+        self.proxy_model.set_show_builtin(self.show_builtin_checkbox.isChecked())
 
         self.tree_view = QTreeView(self)
         self.tree_view.setModel(self.proxy_model)
@@ -195,91 +255,119 @@ class VariablePanelWidget(QWidget):
         header = self.tree_view.header()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
-        self.tree_view.setColumnWidth(VariableTreeModel.COL_NAME, 150)
-        self.tree_view.setColumnWidth(VariableTreeModel.COL_VALUE, 140)
-        self.tree_view.setColumnWidth(VariableTreeModel.COL_EXPRESSION, 120)
-        self.tree_view.setColumnWidth(VariableTreeModel.COL_STATUS, 110)
-        root.addWidget(self.tree_view, 1)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_NAME, 140)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_VALUE, 120)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_EXPRESSION, 100)
+        self.tree_view.setColumnWidth(VariableTreeModel.COL_STATUS, 100)
+        return self.tree_view
 
-        # 4. CRUD & Override action buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(4)
+    @staticmethod
+    def _create_dock_toolbar(parent: QWidget) -> QToolBar:
+        tb = QToolBar(parent)
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setIconSize(DOCK_ICON_SIZE)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        return tb
 
-        self.add_btn = QPushButton("Add")
-        self.add_btn.setIcon(theme_icon("symbologyAdd.svg"))
-        self.add_btn.setToolTip("Add a new static or expression variable")
-        self.add_btn.clicked.connect(self.add_variable_dialog)
+    def _build_action_toolbar(self) -> QToolBar:
+        self.action_toolbar = self._create_dock_toolbar(self)
 
-        self.override_btn = QPushButton("Override")
-        self.override_btn.setIcon(theme_icon("mActionArrowDown.svg", OVERRIDE_SVG))
-        self.override_btn.setToolTip(
+        self.add_action = QAction(theme_icon("symbologyAdd.svg"), "Add", self)
+        self.add_action.setToolTip("Add a new static or expression variable")
+        self.add_action.triggered.connect(lambda: self.add_variable_dialog())
+
+        self.override_action = QAction(
+            theme_icon("mActionArrowDown.svg", OVERRIDE_SVG), "Override", self
+        )
+        self.override_action.setToolTip(
             "Override the selected variable at a narrower scope level"
         )
-        self.override_btn.clicked.connect(self.override_selected_variable)
+        self.override_action.triggered.connect(
+            lambda: self.override_selected_variable()
+        )
 
-        self.edit_btn = QPushButton("Edit")
-        self.edit_btn.setIcon(theme_icon("symbologyEdit.svg", EXPRESSION_SVG))
-        self.edit_btn.setToolTip("Edit the selected variable or its expression")
-        self.edit_btn.clicked.connect(self.edit_selected_variable)
+        self.edit_action = QAction(
+            theme_icon("symbologyEdit.svg", EXPRESSION_SVG), "Edit", self
+        )
+        self.edit_action.setToolTip("Edit the selected variable or its expression")
+        self.edit_action.triggered.connect(self.edit_selected_variable)
 
-        self.remove_btn = QPushButton("Remove")
-        self.remove_btn.setIcon(theme_icon("symbologyRemove.svg"))
-        self.remove_btn.setToolTip("Remove selected variable(s) or revert override")
-        self.remove_btn.clicked.connect(self.remove_selected_variables)
+        self.remove_action = QAction(
+            theme_icon("symbologyRemove.svg"), "Remove", self
+        )
+        self.remove_action.setToolTip("Remove selected variable(s) or revert override")
+        self.remove_action.triggered.connect(self.remove_selected_variables)
 
-        btn_row.addWidget(self.add_btn)
-        btn_row.addWidget(self.override_btn)
-        btn_row.addWidget(self.edit_btn)
-        btn_row.addWidget(self.remove_btn)
-        root.addLayout(btn_row)
+        for act in (
+            self.add_action,
+            self.override_action,
+            self.edit_action,
+            self.remove_action,
+        ):
+            self.action_toolbar.addAction(act)
 
-        # 5. Expression Check & Refresh bar
+        self.add_btn = self.action_toolbar.widgetForAction(self.add_action)
+        self.override_btn = self.action_toolbar.widgetForAction(self.override_action)
+        self.edit_btn = self.action_toolbar.widgetForAction(self.edit_action)
+        self.remove_btn = self.action_toolbar.widgetForAction(self.remove_action)
+        return self.action_toolbar
+
+    def _build_status_row(self) -> QHBoxLayout:
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
         self.status_label = QLabel("No expression variables")
         self.status_label.setWordWrap(True)
         status_row.addWidget(self.status_label, 1)
+        return status_row
 
-        auto_check_default = bool(
-            settings.value(_AUTO_CHECK_SETTINGS_KEY, True, type=bool)
+    def _build_refresh_toolbar(self) -> QToolBar:
+        self.refresh_toolbar = self._create_dock_toolbar(self)
+
+        self.check_action = QAction(
+            theme_icon("mIconExpression.svg", EXPRESSION_SVG), "Check", self
         )
-        self.auto_check_checkbox = QCheckBox("Auto-check")
-        self.auto_check_checkbox.setToolTip(
-            "Automatically check expression variables when project, layers, or layout change"
-        )
-        self.auto_check_checkbox.setChecked(auto_check_default)
-        self.auto_check_checkbox.toggled.connect(self._on_auto_check_toggled)
-        status_row.addWidget(self.auto_check_checkbox)
-        root.addLayout(status_row)
-
-        expr_bar = QHBoxLayout()
-        expr_bar.setSpacing(4)
-
-        self.check_btn = QPushButton("Check")
-        self.check_btn.setIcon(theme_icon("mIconExpression.svg", EXPRESSION_SVG))
-        self.check_btn.setToolTip(
+        self.check_action.setToolTip(
             "Evaluate expression variables across all levels and flag changes"
         )
-        self.check_btn.clicked.connect(self.check_expressions)
+        self.check_action.triggered.connect(self.check_expressions)
 
-        self.refresh_selected_btn = QPushButton("Refresh Selected")
-        self.refresh_selected_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-        self.refresh_selected_btn.setToolTip(
+        self.refresh_selected_action = QAction(
+            theme_icon("mActionRefresh.svg", OK_SVG), "Refresh Selected", self
+        )
+        self.refresh_selected_action.setToolTip(
             "Re-evaluate and update only the selected expression variable(s) or level"
         )
-        self.refresh_selected_btn.clicked.connect(self.refresh_selected_expressions)
+        self.refresh_selected_action.triggered.connect(
+            self.refresh_selected_expressions
+        )
 
-        self.refresh_all_btn = QPushButton("Refresh All")
-        self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
-        self.refresh_all_btn.setToolTip(
+        self.refresh_all_action = QAction(
+            theme_icon("mActionRefresh.svg", OK_SVG), "Refresh All", self
+        )
+        self.refresh_all_action.setToolTip(
             "Re-evaluate and update all expression variables across all levels"
         )
-        self.refresh_all_btn.clicked.connect(self.refresh_all_expressions)
+        self.refresh_all_action.triggered.connect(self.refresh_all_expressions)
 
-        expr_bar.addWidget(self.check_btn)
-        expr_bar.addWidget(self.refresh_selected_btn)
-        expr_bar.addWidget(self.refresh_all_btn)
-        root.addLayout(expr_bar)
+        for act in (
+            self.check_action,
+            self.refresh_selected_action,
+            self.refresh_all_action,
+        ):
+            self.refresh_toolbar.addAction(act)
+
+        self.check_btn = self.refresh_toolbar.widgetForAction(self.check_action)
+        self.refresh_selected_btn = self.refresh_toolbar.widgetForAction(
+            self.refresh_selected_action
+        )
+        self.refresh_all_btn = self.refresh_toolbar.widgetForAction(
+            self.refresh_all_action
+        )
+        return self.refresh_toolbar
 
     # ------------------------------------------------------------------
     # Signal wiring
@@ -622,7 +710,8 @@ class VariablePanelWidget(QWidget):
 
         if summary.error_count > 0:
             first_scope, first_name, first_err = summary.errors[0]
-            self.status_label.setStyleSheet("color: #b91c1c;")
+            fg, _ = status_colors("error")
+            self.status_label.setStyleSheet(f"color: {fg.name()};" if fg else "")
             self.status_label.setText(
                 f"Updated {summary.updated_count}; {summary.error_count} error(s) "
                 f"({first_scope} @{first_name}: {first_err})"
@@ -631,7 +720,8 @@ class VariablePanelWidget(QWidget):
             names = ", ".join(f"@{name}" for _, name, _, _ in summary.updated[:3])
             if summary.updated_count > 3:
                 names += f" +{summary.updated_count - 3} more"
-            self.status_label.setStyleSheet("color: #065f46;")
+            fg, _ = status_colors("success")
+            self.status_label.setStyleSheet(f"color: {fg.name()};" if fg else "")
             self.status_label.setText(
                 f"Refreshed {summary.updated_count} variable(s): {names}"
             )
@@ -642,31 +732,39 @@ class VariablePanelWidget(QWidget):
         total_errors = sum(g.error_count for g in groups)
         total_unchecked = sum(g.unchecked_count for g in groups)
 
-        self.check_btn.setEnabled(total_expr > 0)
-        self.refresh_all_btn.setEnabled(total_expr > 0)
+        self.check_action.setEnabled(total_expr > 0)
+        self.refresh_all_action.setEnabled(total_expr > 0)
 
         if total_changed > 0:
-            self.refresh_all_btn.setText(f"Refresh All ({total_changed})")
-            self.refresh_all_btn.setIcon(theme_icon("mIconWarning.svg", CHANGED_SVG))
-            self.refresh_all_btn.setStyleSheet(
-                "QPushButton { background-color: #fef3c7; color: #92400e; "
-                "border: 1px solid #f59e0b; font-weight: bold; padding: 3px 8px; }"
+            self.refresh_all_action.setText(f"Refresh All ({total_changed})")
+            self.refresh_all_action.setIcon(theme_icon("mIconWarning.svg", CHANGED_SVG))
+            fg, bg = status_colors("changed_group")
+            fg_css = fg.name() if fg else "palette(text)"
+            bg_css = (
+                f"rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alpha() / 255:.2f})"
+                if bg
+                else "rgba(245, 158, 11, 0.25)"
             )
-            self.status_label.setStyleSheet("color: #b45309; font-weight: bold;")
+            self.refresh_all_btn.setStyleSheet(
+                f"QToolButton {{ background-color: {bg_css}; color: {fg_css}; "
+                "border: 1px solid #f59e0b; border-radius: 3px; font-weight: bold; }"
+            )
+            self.status_label.setStyleSheet(f"color: {fg_css}; font-weight: bold;")
             self.status_label.setText(
                 f"{total_changed} expression variable(s) need refresh"
             )
         elif total_errors > 0:
-            self.refresh_all_btn.setText("Refresh All")
-            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_action.setText("Refresh All")
+            self.refresh_all_action.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
             self.refresh_all_btn.setStyleSheet("")
-            self.status_label.setStyleSheet("color: #b91c1c;")
+            fg, _ = status_colors("error")
+            self.status_label.setStyleSheet(f"color: {fg.name()};" if fg else "")
             self.status_label.setText(f"{total_errors} expression error(s)")
         elif total_expr > 0:
-            self.refresh_all_btn.setText("Refresh All")
-            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_action.setText("Refresh All")
+            self.refresh_all_action.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
             self.refresh_all_btn.setStyleSheet("")
-            self.status_label.setStyleSheet("color: #4b5563;")
+            self.status_label.setStyleSheet("")
             if total_unchecked:
                 self.status_label.setText(
                     f"{total_expr} expression variable(s) ({total_unchecked} unchecked)"
@@ -676,10 +774,10 @@ class VariablePanelWidget(QWidget):
                     f"{total_expr} expression variable(s) up to date"
                 )
         else:
-            self.refresh_all_btn.setText("Refresh All")
-            self.refresh_all_btn.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
+            self.refresh_all_action.setText("Refresh All")
+            self.refresh_all_action.setIcon(theme_icon("mActionRefresh.svg", OK_SVG))
             self.refresh_all_btn.setStyleSheet("")
-            self.status_label.setStyleSheet("color: #6b7280;")
+            self.status_label.setStyleSheet("")
             self.status_label.setText("No expression variables")
 
     # ------------------------------------------------------------------
@@ -799,13 +897,13 @@ class VariablePanelWidget(QWidget):
 
     def _update_action_buttons(self) -> None:
         targets = self.available_writable_targets()
-        self.add_btn.setEnabled(bool(targets))
+        self.add_action.setEnabled(bool(targets))
 
         selected_vars = self._selected_variables()
         selected_groups = self._selected_groups()
         refresh_keys = self._selected_refresh_keys()
 
-        self.refresh_selected_btn.setEnabled(bool(refresh_keys))
+        self.refresh_selected_action.setEnabled(bool(refresh_keys))
         if refresh_keys:
             stale_sel = sum(
                 1
@@ -815,31 +913,31 @@ class VariablePanelWidget(QWidget):
                 and v.check_status == CheckStatus.CHANGED
             )
             if stale_sel:
-                self.refresh_selected_btn.setText(f"Refresh Selected ({stale_sel})")
+                self.refresh_selected_action.setText(f"Refresh Selected ({stale_sel})")
             else:
-                self.refresh_selected_btn.setText("Refresh Selected")
+                self.refresh_selected_action.setText("Refresh Selected")
         else:
-            self.refresh_selected_btn.setText("Refresh Selected")
+            self.refresh_selected_action.setText("Refresh Selected")
 
         if len(selected_vars) == 1 and not selected_groups:
             entry = selected_vars[0]
             can_override = any(
                 t.kind.rank > entry.scope.kind.rank for t in targets
             )
-            self.override_btn.setEnabled(can_override or entry.is_read_only)
-            self.edit_btn.setEnabled(not entry.is_read_only)
+            self.override_action.setEnabled(can_override or entry.is_read_only)
+            self.edit_action.setEnabled(not entry.is_read_only)
         else:
-            self.override_btn.setEnabled(False)
-            self.edit_btn.setEnabled(False)
+            self.override_action.setEnabled(False)
+            self.edit_action.setEnabled(False)
 
         writable_selected = [v for v in selected_vars if not v.is_read_only]
-        self.remove_btn.setEnabled(bool(writable_selected))
+        self.remove_action.setEnabled(bool(writable_selected))
         if len(writable_selected) == 1 and writable_selected[0].overrides_parent:
-            self.remove_btn.setText("Revert")
-            self.remove_btn.setIcon(theme_icon("mActionUndo.svg"))
+            self.remove_action.setText("Revert")
+            self.remove_action.setIcon(theme_icon("mActionUndo.svg"))
         else:
-            self.remove_btn.setText("Remove")
-            self.remove_btn.setIcon(theme_icon("symbologyRemove.svg"))
+            self.remove_action.setText("Remove")
+            self.remove_action.setIcon(theme_icon("symbologyRemove.svg"))
 
     def _on_inline_value_edited(
         self, scope_key: str, name: str, new_value: str

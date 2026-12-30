@@ -12,7 +12,7 @@ from qgis.PyQt.QtCore import (
     Qt,
     pyqtSignal,
 )
-from qgis.PyQt.QtGui import QColor, QFont
+from qgis.PyQt.QtGui import QFont
 
 from ..core.engine import CheckStatus, ScopeGroup, ScopedVariableEntry
 from .icons import (
@@ -21,8 +21,13 @@ from .icons import (
     EXPRESSION_SVG,
     OK_SVG,
     OVERRIDE_SVG,
+    group_row_background,
+    muted_text_color,
+    status_colors,
     theme_icon,
 )
+
+_INVALID_INDEX = QModelIndex()
 
 
 @dataclass
@@ -106,7 +111,7 @@ class VariableTreeModel(QAbstractItemModel):
         return QModelIndex()
 
     def index(
-        self, row: int, column: int, parent: QModelIndex = QModelIndex()
+        self, row: int, column: int, parent: QModelIndex = _INVALID_INDEX
     ) -> QModelIndex:
         if column < 0 or column >= len(self.HEADERS) or row < 0:
             return QModelIndex()
@@ -128,7 +133,7 @@ class VariableTreeModel(QAbstractItemModel):
             return self.createIndex(g_node.row, 0, g_node)
         return QModelIndex()
 
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
+    def rowCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:
         if not parent.isValid():
             return len(self._group_nodes)
         if parent.column() > 0:
@@ -138,7 +143,7 @@ class VariableTreeModel(QAbstractItemModel):
             return len(ptr.children)
         return 0
 
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
+    def columnCount(self, parent: QModelIndex = _INVALID_INDEX) -> int:
         return len(self.HEADERS)
 
     def headerData(
@@ -234,17 +239,21 @@ class VariableTreeModel(QAbstractItemModel):
 
         elif role == Qt.ItemDataRole.ForegroundRole:
             if group.changed_count > 0:
-                return QColor("#92400e")
+                fg, _ = status_colors("changed_group")
+                return fg
             if group.error_count > 0:
-                return QColor("#991b1b")
-            return QColor("#1e293b")
+                fg, _ = status_colors("error_group")
+                return fg
+            return None
 
         elif role == Qt.ItemDataRole.BackgroundRole:
             if group.changed_count > 0:
-                return QColor("#fde68a")
+                _, bg = status_colors("changed_group")
+                return bg
             if group.error_count > 0:
-                return QColor("#fecaca")
-            return QColor("#e2e8f0")
+                _, bg = status_colors("error_group")
+                return bg
+            return group_row_background()
 
         elif role == Qt.ItemDataRole.ToolTipRole:
             return self._group_tooltip(group)
@@ -293,17 +302,21 @@ class VariableTreeModel(QAbstractItemModel):
 
         elif role == Qt.ItemDataRole.ForegroundRole:
             if entry.check_status == CheckStatus.ERROR:
-                return QColor("#991b1b")
+                fg, _ = status_colors("error")
+                return fg
             if entry.check_status == CheckStatus.CHANGED:
-                return QColor("#92400e")
+                fg, _ = status_colors("changed")
+                return fg
             if entry.is_overridden or entry.is_read_only:
-                return QColor("#6b7280")
+                return muted_text_color()
 
         elif role == Qt.ItemDataRole.BackgroundRole:
             if entry.check_status == CheckStatus.CHANGED:
-                return QColor("#fef3c7")
+                _, bg = status_colors("changed")
+                return bg
             if entry.check_status == CheckStatus.ERROR:
-                return QColor("#fee2e2")
+                _, bg = status_colors("error")
+                return bg
 
         elif role == Qt.ItemDataRole.ToolTipRole:
             return self._var_tooltip(entry)

@@ -28,6 +28,7 @@ from qgis.gui import QgsExpressionLineEdit
 
 from ..core.engine import VariableEngine
 from ..core.scopes import ScopeKind, ScopeTarget
+from .icons import info_banner_stylesheet, muted_text_color, status_colors
 
 
 class _TargetContextGenerator(QgsExpressionContextGenerator):
@@ -77,10 +78,7 @@ class VariableEditDialog(QDialog):
         if override_note:
             note_lbl = QLabel(override_note)
             note_lbl.setWordWrap(True)
-            note_lbl.setStyleSheet(
-                "QLabel { background: #eff6ff; color: #1e3a8a; border: 1px solid #bfdbfe; "
-                "border-radius: 4px; padding: 6px 8px; }"
-            )
+            note_lbl.setStyleSheet(info_banner_stylesheet())
             layout.addWidget(note_lbl)
 
         form = QFormLayout()
@@ -201,16 +199,18 @@ class VariableEditDialog(QDialog):
             return
         expr_text = self.expression_text()
         if not expr_text:
-            self.preview_label.setStyleSheet("color: #6b7280;")
+            self.preview_label.setStyleSheet(f"color: {muted_text_color().name()};")
             self.preview_label.setText("(enter an expression)")
             return
         ok, val, err = self._engine.evaluate_expression(self.current_target(), expr_text)
         if ok:
-            self.preview_label.setStyleSheet("color: #065f46;")
+            fg, _ = status_colors("success")
+            self.preview_label.setStyleSheet(f"color: {fg.name()};" if fg else "")
             display = val if val != "" else "(empty string)"
             self.preview_label.setText(display)
         else:
-            self.preview_label.setStyleSheet("color: #b91c1c;")
+            fg, _ = status_colors("error")
+            self.preview_label.setStyleSheet(f"color: {fg.name()};" if fg else "")
             self.preview_label.setText(f"Error: {err}")
 
     def _on_accept(self) -> None:
