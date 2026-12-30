@@ -1,5 +1,6 @@
 PLUGIN_NAME = variable_editor
-ZIP_PATH = variable_editor.zip
+VERSION := $(shell sed -n 's/^version=//p' $(PLUGIN_NAME)/metadata.txt | head -n 1)
+ZIP_PATH = dist/$(PLUGIN_NAME)-$(VERSION).zip
 QGIS4_PYTHON ?= "/Applications/QGIS-final-4_4_1.app/Contents/MacOS/python3.12"
 QGIS4_HOME ?= "/Applications/QGIS-final-4_4_1.app/Contents/Frameworks"
 QGIS4_PYTHONPATH ?= "/Applications/QGIS-final-4_4_1.app/Contents/Resources/python"
@@ -28,4 +29,4 @@ package:
 
 clean:
 	find . -name "__pycache__" -type d -exec rm -rf {} +
-	rm -f $(ZIP_PATH)
+	rm -rf dist symbology-style.db user-history.db variable_editor.zip

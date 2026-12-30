@@ -26,20 +26,24 @@ jobs:
 
       - name: Build and verify plugin zip
         run: |
-          python3 install.py --zip dist/variable_editor.zip
+          make package
           python3 - <<'EOF'
           import configparser
+          import glob
           import zipfile
 
-          with zipfile.ZipFile("dist/variable_editor.zip") as zf:
+          zips = glob.glob("dist/variable_editor-*.zip")
+          assert len(zips) == 1, f"Expected single zip, found {zips}"
+          with zipfile.ZipFile(zips[0]) as zf:
               names = zf.namelist()
               assert names, "Zip is empty"
               for name in names:
                   assert name.startswith("variable_editor/"), f"Unexpected top-level entry: {name}"
                   assert "__pycache__" not in name, f"Cache dir in zip: {name}"
-                  assert not name.endswith((".pyc", ".pyo", ".ts")), f"Forbidden file: {name}"
+                  assert not name.endswith((".pyc", ".pyo", ".ts", ".DS_Store")), f"Forbidden file: {name}"
               assert "variable_editor/__init__.py" in names
               assert "variable_editor/metadata.txt" in names
+              assert "variable_editor/LICENSE" in names
               raw_meta = zf.read("variable_editor/metadata.txt").decode("utf-8")
 
           cp = configparser.ConfigParser()

@@ -57,15 +57,28 @@ def install_to_dir(plugins_dir: str, copy: bool = False) -> str:
 
 
 def build_zip(output_path: str) -> str:
-    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, dirs, files in os.walk(PLUGIN_SRC):
-            dirs[:] = [d for d in dirs if d != "__pycache__"]
-            for fname in files:
-                if fname.endswith(".pyc"):
-                    continue
-                full = os.path.join(root, fname)
-                rel = os.path.relpath(full, REPO_ROOT)
-                zf.write(full, rel)
+    out_dir = os.path.dirname(os.path.abspath(output_path))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    root_license = os.path.join(REPO_ROOT, "LICENSE")
+    pkg_license = os.path.join(PLUGIN_SRC, "LICENSE")
+    copied_license = False
+    if os.path.isfile(root_license) and not os.path.exists(pkg_license):
+        shutil.copy2(root_license, pkg_license)
+        copied_license = True
+    try:
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(PLUGIN_SRC):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for fname in files:
+                    if fname.endswith((".pyc", ".pyo")) or fname == ".DS_Store":
+                        continue
+                    full = os.path.join(root, fname)
+                    rel = os.path.relpath(full, REPO_ROOT)
+                    zf.write(full, rel)
+    finally:
+        if copied_license and os.path.exists(pkg_license):
+            os.remove(pkg_license)
     return output_path
 
 

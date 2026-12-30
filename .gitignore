@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.pyo
+.DS_Store
+.ruff_cache/
+.pytest_cache/
+dist/
+*.zip
+*.db
+.Rhistory

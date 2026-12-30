@@ -1,4 +1,4 @@
-"""Variable Editor plugin for QGIS 3.44+ and QGIS 4.x."""
+"""Variable Editor plugin for QGIS 3.34+ and QGIS 4.x."""
 
 
 def classFactory(iface):
