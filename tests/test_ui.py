@@ -24,6 +24,7 @@ from qgis.gui import (
 )
 
 from variable_editor import classFactory
+from variable_editor.compat import is_deleted, is_null_variant, qt_enum
 from variable_editor.core.engine import VariableEngine
 from variable_editor.core.scopes import ScopeTarget
 from variable_editor.ui.variable_dialog import VariableEditDialog
@@ -194,6 +195,50 @@ class TestVariableUI(unittest.TestCase):
             self.assertEqual(panel.refresh_selected_btn.text(), "Refresh Selected (1)")
             panel.refresh_selected_expressions()
             self.assertEqual(p_tgt.read_custom_variables()["p_cnt"], "2")
+
+            # Verify narrow dock width even with a very long layout item name
+            long_lbl = QgsLayoutItemLabel(self.layout)
+            long_lbl.setId("A Very Long Layout Item Label Name That Must Not Stretch Dock")
+            self.layout.addLayoutItem(long_lbl)
+            panel.select_layout_item(long_lbl.uuid())
+            self.assertLess(panel.minimumSizeHint().width(), 260)
+        finally:
+            panel.cleanup()
+
+    def test_deferred_load_scroll_preservation_and_compat_helpers(self) -> None:
+        self.assertEqual(
+            qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea"),
+            Qt.DockWidgetArea.RightDockWidgetArea,
+        )
+        self.assertTrue(is_null_variant(None))
+        self.assertTrue(is_deleted(None))
+
+        p_tgt = ScopeTarget.project_scope(self.project)
+        for i in range(30):
+            self.engine.set_static_variable(p_tgt, f"var_{i:02d}", str(i))
+
+        panel = VariablePanelWidget(
+            mode="main",
+            project=self.project,
+            engine=self.engine,
+            defer_load=True,
+        )
+        try:
+            self.assertEqual(panel.model.rowCount(), 0)
+            panel.ensure_loaded()
+            self.assertEqual(panel.model.rowCount(), 3)
+
+            panel.resize(320, 220)
+            panel.show()
+            QApplication.processEvents()
+            sb = panel.tree_view.verticalScrollBar()
+            if sb.maximum() > 0:
+                sb.setValue(min(40, sb.maximum()))
+                saved = sb.value()
+                panel.reload_variables(auto_check=False)
+                QApplication.processEvents()
+                self.assertEqual(sb.value(), saved)
+            panel.close()
         finally:
             panel.cleanup()
 
@@ -290,29 +335,39 @@ class TestVariableUI(unittest.TestCase):
         base_layout = QgsLayout(self.project)
         designer1 = FakeDesigner(base_layout)
         iface = FakeIface([designer1])
+        iface._win.show()
+        designer1._win.show()
+        QApplication.processEvents()
+
         plugin = classFactory(iface)
         plugin.initGui()
+        QApplication.processEvents()
 
         self.assertIsInstance(plugin._main_dock, QgsDockWidget)
+        self.assertTrue(plugin._main_dock.isVisible())
         self.assertEqual(len(plugin._layout_docks), 1)
         self.assertEqual(len(iface._toolbar_icons), 1)
         self.assertEqual(len(iface._plugin_menus), 1)
 
         _designer, layout_dock, _panel, _menu, toggle_act = plugin._layout_docks[id(designer1)]
         self.assertIsInstance(layout_dock, QgsDockWidget)
+        self.assertTrue(layout_dock.isVisible())
         self.assertIn(layout_dock, designer1._win.tabifiedDockWidgets(designer1._item_dock))
         self.assertIn(toggle_act, designer1._panels_menu.actions())
 
         layout2 = QgsPrintLayout(self.project)
         layout2.setName("SecondLayout")
         designer2 = FakeDesigner(layout2)
+        designer2._win.show()
         iface.layoutDesignerOpened.emit(designer2)
+        QApplication.processEvents()
         self.assertEqual(len(plugin._layout_docks), 2)
 
         iface.layoutDesignerWillBeClosed.emit(designer1)
         self.assertEqual(len(plugin._layout_docks), 1)
 
         plugin.unload()
+        self.assertTrue(plugin._disposed)
         self.assertIsNone(plugin._main_dock)
         self.assertEqual(len(plugin._layout_docks), 0)
         self.assertEqual(len(iface._toolbar_icons), 0)

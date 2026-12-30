@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from qgis.core import QgsExpression, QgsProject
+from qgis.core import QgsExpression
 
-from .scopes import ScopeTarget, build_scope_chain, normalize_value
+from .scopes import ScopeTarget, normalize_value
 
 
 class CheckStatus(str, Enum):
@@ -33,39 +33,6 @@ class ExpressionCheckResult:
     evaluated_value: str
     status: CheckStatus
     error_message: str = ""
-
-
-@dataclass
-class VariableEntry:
-    """Resolved view of a variable within a target scope chain."""
-
-    name: str
-    effective_value: str
-    effective_scope_kind: str
-    effective_scope_key: str
-    effective_scope_label: str
-    is_read_only: bool
-    defined_in_target: bool
-    overrides_parent: bool
-    parent_value: Optional[str] = None
-    parent_scope_label: Optional[str] = None
-    expression: Optional[str] = None
-    target_expression: Optional[str] = None
-    check_status: CheckStatus = CheckStatus.STATIC
-    evaluated_value: Optional[str] = None
-    error_message: str = ""
-
-    @property
-    def is_expression(self) -> bool:
-        return bool(self.expression)
-
-    @property
-    def is_inherited(self) -> bool:
-        return not self.defined_in_target
-
-    @property
-    def is_changed(self) -> bool:
-        return self.check_status == CheckStatus.CHANGED
 
 
 @dataclass
@@ -193,113 +160,6 @@ class VariableEngine:
 
     def clear_cached_checks(self) -> None:
         self._last_checks.clear()
-
-    def list_variables(
-        self,
-        target: ScopeTarget,
-        project: Optional[QgsProject] = None,
-        check_now: bool = False,
-    ) -> list[VariableEntry]:
-        """Resolve all variables visible in `target`'s scope chain."""
-        chain = build_scope_chain(target, project=project)
-        if check_now:
-            self.check_expressions(chain)
-
-        # Track per-variable state while walking from broadest to narrowest scope
-        resolved: dict[str, dict] = {}
-        target_key = target.key()
-
-        for scope in chain:
-            if not scope.is_valid():
-                continue
-            all_vars, read_only = scope.read_scope_variables()
-            custom_vars = {k: v for k, v in all_vars.items() if k not in read_only}
-            expressions = scope.read_expressions()
-            scope_key = scope.key()
-            is_target = scope_key == target_key
-
-            for name, val in all_vars.items():
-                is_ro = name in read_only
-                expr_str = expressions.get(name) if (not is_ro and name in custom_vars) else None
-
-                prev = resolved.get(name)
-                if prev is None:
-                    resolved[name] = {
-                        "name": name,
-                        "effective_value": val,
-                        "effective_scope": scope,
-                        "is_read_only": is_ro,
-                        "defined_in_target": is_target and not is_ro,
-                        "overrides_parent": False,
-                        "parent_value": None,
-                        "parent_scope_label": None,
-                        "expression": expr_str,
-                        "target_expression": expr_str if is_target else None,
-                    }
-                else:
-                    # This narrower scope overrides a parent scope variable
-                    prev_val = prev["effective_value"]
-                    prev_label = prev["effective_scope"].short_label()
-                    prev["effective_value"] = val
-                    prev["effective_scope"] = scope
-                    prev["is_read_only"] = is_ro
-                    prev["parent_value"] = prev_val
-                    prev["parent_scope_label"] = prev_label
-                    if is_target and not is_ro:
-                        prev["defined_in_target"] = True
-                        prev["overrides_parent"] = True
-                        prev["target_expression"] = expr_str
-                    else:
-                        prev["defined_in_target"] = False
-                        prev["overrides_parent"] = False
-                    prev["expression"] = expr_str
-
-        entries: list[VariableEntry] = []
-        for name in sorted(resolved.keys(), key=lambda s: s.lower()):
-            info = resolved[name]
-            eff_scope: ScopeTarget = info["effective_scope"]
-            expr_str: Optional[str] = info["expression"]
-            status = CheckStatus.STATIC
-            eval_val: Optional[str] = None
-            err_msg = ""
-
-            if expr_str:
-                cached = self._last_checks.get((eff_scope.key(), name))
-                if cached and cached.expression == expr_str:
-                    # Verify stored value hasn't already changed since last check
-                    if cached.status == CheckStatus.CHANGED and (
-                        normalize_value(info["effective_value"]) == cached.evaluated_value
-                    ):
-                        status = CheckStatus.UP_TO_DATE
-                        eval_val = cached.evaluated_value
-                    else:
-                        status = cached.status
-                        eval_val = cached.evaluated_value
-                        err_msg = cached.error_message
-                else:
-                    status = CheckStatus.UNCHECKED
-
-            entries.append(
-                VariableEntry(
-                    name=name,
-                    effective_value=info["effective_value"],
-                    effective_scope_kind=eff_scope.kind.value,
-                    effective_scope_key=eff_scope.key(),
-                    effective_scope_label=eff_scope.short_label(),
-                    is_read_only=info["is_read_only"],
-                    defined_in_target=info["defined_in_target"],
-                    overrides_parent=info["overrides_parent"],
-                    parent_value=info["parent_value"],
-                    parent_scope_label=info["parent_scope_label"],
-                    expression=expr_str,
-                    target_expression=info["target_expression"],
-                    check_status=status,
-                    evaluated_value=eval_val,
-                    error_message=err_msg,
-                )
-            )
-
-        return entries
 
     def set_static_variable(self, target: ScopeTarget, name: str, value: str) -> None:
         """Set a static variable value at `target` (clearing any expression binding)."""

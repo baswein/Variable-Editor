@@ -53,38 +53,54 @@ class TestVariableEngine(unittest.TestCase):
         self.engine.set_static_variable(p, "ve_shared", "from_project")
         self.engine.set_static_variable(lay, "ve_layout_only", "lay_val")
 
-        # Viewing at Layout Item level sees both inherited and overridden variables
-        entries = {e.name: e for e in self.engine.list_variables(itm, project=self.project)}
-        self.assertEqual(entries["ve_shared"].effective_value, "from_project")
-        self.assertFalse(entries["ve_shared"].defined_in_target)
-        self.assertTrue(entries["ve_shared"].is_inherited)
+        # Viewing all scopes in chain sees both Global and Project values
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([g, p, lay, itm])
+        }
+        self.assertEqual(groups[p.key()]["ve_shared"].value, "from_project")
+        self.assertTrue(groups[p.key()]["ve_shared"].overrides_parent)
+        self.assertTrue(groups[g.key()]["ve_shared"].is_overridden)
 
         # Override ve_shared at Layout Item level
         self.engine.set_static_variable(itm, "ve_shared", "from_item")
-        entries = {e.name: e for e in self.engine.list_variables(itm, project=self.project)}
-        self.assertEqual(entries["ve_shared"].effective_value, "from_item")
-        self.assertTrue(entries["ve_shared"].defined_in_target)
-        self.assertTrue(entries["ve_shared"].overrides_parent)
-        self.assertEqual(entries["ve_shared"].parent_value, "from_project")
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([g, p, lay, itm])
+        }
+        self.assertEqual(groups[itm.key()]["ve_shared"].value, "from_item")
+        self.assertTrue(groups[itm.key()]["ve_shared"].overrides_parent)
+        self.assertEqual(groups[itm.key()]["ve_shared"].parent_value, "from_project")
+        self.assertTrue(groups[p.key()]["ve_shared"].is_overridden)
 
-        # Revert override at Layout Item -> restores Project value
+        # Revert override at Layout Item -> restores Project as winner
         self.engine.remove_variable(itm, "ve_shared")
-        entries = {e.name: e for e in self.engine.list_variables(itm, project=self.project)}
-        self.assertEqual(entries["ve_shared"].effective_value, "from_project")
-        self.assertFalse(entries["ve_shared"].defined_in_target)
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([g, p, lay, itm])
+        }
+        self.assertNotIn("ve_shared", groups[itm.key()])
+        self.assertFalse(groups[p.key()]["ve_shared"].is_overridden)
 
     def test_override_builtin_variable(self) -> None:
+        lay = ScopeTarget.layout_scope(self.layout)
         itm = ScopeTarget.layout_item_scope(self.label)
-        entries = {e.name: e for e in self.engine.list_variables(itm, project=self.project)}
-        self.assertIn("layout_name", entries)
-        self.assertTrue(entries["layout_name"].is_read_only)
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([lay, itm])
+        }
+        self.assertIn("layout_name", groups[lay.key()])
+        self.assertTrue(groups[lay.key()]["layout_name"].is_read_only)
 
         self.engine.set_static_variable(itm, "layout_name", "CustomTitleOverride")
-        entries = {e.name: e for e in self.engine.list_variables(itm, project=self.project)}
-        self.assertEqual(entries["layout_name"].effective_value, "CustomTitleOverride")
-        self.assertTrue(entries["layout_name"].defined_in_target)
-        self.assertTrue(entries["layout_name"].overrides_parent)
-        self.assertFalse(entries["layout_name"].is_read_only)
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([lay, itm])
+        }
+        self.assertEqual(groups[itm.key()]["layout_name"].value, "CustomTitleOverride")
+        self.assertTrue(groups[itm.key()]["layout_name"].overrides_parent)
+        self.assertFalse(groups[itm.key()]["layout_name"].is_read_only)
+        self.assertTrue(groups[lay.key()]["layout_name"].is_overridden)
 
         # Verify actual QGIS expression context sees the override
         ctx = self.label.createExpressionContext()
@@ -151,9 +167,12 @@ class TestVariableEngine(unittest.TestCase):
         ok, _val, err = self.engine.set_expression_variable(p, "bad_var", "1 + )")
         self.assertFalse(ok)
         self.assertTrue(bool(err))
-        entries = {e.name: e for e in self.engine.list_variables(p, project=self.project)}
-        self.assertIn("bad_var", entries)
-        self.assertEqual(entries["bad_var"].check_status, CheckStatus.ERROR)
+        groups = {
+            g.key: {v.name: v for v in g.variables}
+            for g in self.engine.list_scope_groups([p])
+        }
+        self.assertIn("bad_var", groups[p.key()])
+        self.assertEqual(groups[p.key()]["bad_var"].check_status, CheckStatus.ERROR)
 
     def test_list_scope_groups_notices_and_shadowing(self) -> None:
         p = ScopeTarget.project_scope(self.project)

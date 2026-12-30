@@ -18,7 +18,7 @@ from qgis.core import (
     QgsSettings,
 )
 
-from ..compat import is_deleted, is_null_variant
+from ..compat import is_deleted, is_null_variant, qt_enum
 
 _GLOBAL_SETTINGS_KEY = "plugins/variable_editor/global_expressions_json"
 _PROJECT_SECTION = "variable_editor"
@@ -63,7 +63,7 @@ def normalize_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (QDate, QDateTime, QTime)):
-        return value.toString(Qt.DateFormat.ISODate)
+        return value.toString(qt_enum(Qt, "DateFormat", "ISODate"))
     if isinstance(value, (list, dict)):
         try:
             return json.dumps(value, ensure_ascii=False)

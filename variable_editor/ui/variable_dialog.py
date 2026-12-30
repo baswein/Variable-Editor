@@ -26,6 +26,7 @@ from qgis.core import (
 )
 from qgis.gui import QgsExpressionLineEdit
 
+from ..compat import qt_enum
 from ..core.engine import VariableEngine
 from ..core.scopes import ScopeKind, ScopeTarget
 from .icons import info_banner_stylesheet, muted_text_color, status_colors
@@ -82,7 +83,9 @@ class VariableEditDialog(QDialog):
             layout.addWidget(note_lbl)
 
         form = QFormLayout()
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setFieldGrowthPolicy(
+            qt_enum(QFormLayout, "FieldGrowthPolicy", "ExpandingFieldsGrow")
+        )
 
         # Target Level combo
         self.target_combo = QComboBox()
@@ -136,7 +139,7 @@ class VariableEditDialog(QDialog):
         self.preview_label = QLabel("")
         self.preview_label.setWordWrap(True)
         self.preview_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
+            qt_enum(Qt, "TextInteractionFlag", "TextSelectableByMouse")
         )
         form.addRow("Preview:", self.preview_label)
 
@@ -144,7 +147,8 @@ class VariableEditDialog(QDialog):
 
         # Dialog buttons
         self.button_box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+            qt_enum(QDialogButtonBox, "StandardButton", "Ok")
+            | qt_enum(QDialogButtonBox, "StandardButton", "Cancel")
         )
         self.button_box.accepted.connect(self._on_accept)
         self.button_box.rejected.connect(self.reject)

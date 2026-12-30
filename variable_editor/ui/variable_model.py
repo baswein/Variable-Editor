@@ -14,6 +14,7 @@ from qgis.PyQt.QtCore import (
 )
 from qgis.PyQt.QtGui import QFont
 
+from ..compat import qt_enum
 from ..core.engine import CheckStatus, ScopeGroup, ScopedVariableEntry
 from .icons import (
     CHANGED_SVG,
@@ -28,6 +29,13 @@ from .icons import (
 )
 
 _INVALID_INDEX = QModelIndex()
+_DISPLAY_ROLE = qt_enum(Qt, "ItemDataRole", "DisplayRole")
+_EDIT_ROLE = qt_enum(Qt, "ItemDataRole", "EditRole")
+_DECORATION_ROLE = qt_enum(Qt, "ItemDataRole", "DecorationRole")
+_FONT_ROLE = qt_enum(Qt, "ItemDataRole", "FontRole")
+_FOREGROUND_ROLE = qt_enum(Qt, "ItemDataRole", "ForegroundRole")
+_BACKGROUND_ROLE = qt_enum(Qt, "ItemDataRole", "BackgroundRole")
+_TOOLTIP_ROLE = qt_enum(Qt, "ItemDataRole", "ToolTipRole")
 
 
 @dataclass
@@ -150,11 +158,11 @@ class VariableTreeModel(QAbstractItemModel):
         self,
         section: int,
         orientation: Qt.Orientation,
-        role: int = Qt.ItemDataRole.DisplayRole,
+        role: int = qt_enum(Qt, "ItemDataRole", "DisplayRole"),
     ) -> Any:
         if (
-            orientation == Qt.Orientation.Horizontal
-            and role == Qt.ItemDataRole.DisplayRole
+            orientation == qt_enum(Qt, "Orientation", "Horizontal")
+            and role == qt_enum(Qt, "ItemDataRole", "DisplayRole")
             and 0 <= section < len(self.HEADERS)
         ):
             return self.HEADERS[section]
@@ -162,8 +170,10 @@ class VariableTreeModel(QAbstractItemModel):
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlags:
         if not index.isValid():
-            return Qt.ItemFlag.NoItemFlags
-        base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            return qt_enum(Qt, "ItemFlag", "NoItemFlags")
+        base = qt_enum(Qt, "ItemFlag", "ItemIsEnabled") | qt_enum(
+            Qt, "ItemFlag", "ItemIsSelectable"
+        )
         ptr = index.internalPointer()
         if isinstance(ptr, _VarNode):
             entry = ptr.entry
@@ -172,18 +182,18 @@ class VariableTreeModel(QAbstractItemModel):
                 and not entry.is_read_only
                 and not entry.is_expression
             ):
-                base |= Qt.ItemFlag.ItemIsEditable
+                base |= qt_enum(Qt, "ItemFlag", "ItemIsEditable")
         return base
 
     def setData(
         self,
         index: QModelIndex,
         value: Any,
-        role: int = Qt.ItemDataRole.EditRole,
+        role: int = qt_enum(Qt, "ItemDataRole", "EditRole"),
     ) -> bool:
         if (
             not index.isValid()
-            or role != Qt.ItemDataRole.EditRole
+            or role != qt_enum(Qt, "ItemDataRole", "EditRole")
             or index.column() != self.COL_VALUE
         ):
             return False
@@ -198,7 +208,7 @@ class VariableTreeModel(QAbstractItemModel):
             self.valueEdited.emit(entry.scope_key, entry.name, new_val)
         return True
 
-    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
+    def data(self, index: QModelIndex, role: int = _DISPLAY_ROLE) -> Any:
         if not index.isValid():
             return None
         ptr = index.internalPointer()
@@ -210,7 +220,7 @@ class VariableTreeModel(QAbstractItemModel):
         return None
 
     def _group_data(self, group: ScopeGroup, col: int, role: int) -> Any:
-        if role == Qt.ItemDataRole.DisplayRole:
+        if role == _DISPLAY_ROLE:
             if col == self.COL_NAME:
                 return group.label
             if col == self.COL_VALUE:
@@ -223,7 +233,7 @@ class VariableTreeModel(QAbstractItemModel):
             if col == self.COL_STATUS:
                 return self._group_status_text(group)
 
-        elif role == Qt.ItemDataRole.DecorationRole:
+        elif role == _DECORATION_ROLE:
             if col in (self.COL_NAME, self.COL_STATUS):
                 if group.changed_count > 0:
                     return self._icon_changed
@@ -232,12 +242,12 @@ class VariableTreeModel(QAbstractItemModel):
                 if col == self.COL_STATUS and group.expression_count > 0 and group.unchecked_count == 0:
                     return self._icon_ok
 
-        elif role == Qt.ItemDataRole.FontRole:
+        elif role == _FONT_ROLE:
             font = QFont()
             font.setBold(True)
             return font
 
-        elif role == Qt.ItemDataRole.ForegroundRole:
+        elif role == _FOREGROUND_ROLE:
             if group.changed_count > 0:
                 fg, _ = status_colors("changed_group")
                 return fg
@@ -246,7 +256,7 @@ class VariableTreeModel(QAbstractItemModel):
                 return fg
             return None
 
-        elif role == Qt.ItemDataRole.BackgroundRole:
+        elif role == _BACKGROUND_ROLE:
             if group.changed_count > 0:
                 _, bg = status_colors("changed_group")
                 return bg
@@ -255,13 +265,13 @@ class VariableTreeModel(QAbstractItemModel):
                 return bg
             return group_row_background()
 
-        elif role == Qt.ItemDataRole.ToolTipRole:
+        elif role == _TOOLTIP_ROLE:
             return self._group_tooltip(group)
 
         return None
 
     def _var_data(self, entry: ScopedVariableEntry, col: int, role: int) -> Any:
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
+        if role in (_DISPLAY_ROLE, _EDIT_ROLE):
             if col == self.COL_NAME:
                 return entry.name
             if col == self.COL_VALUE:
@@ -271,7 +281,7 @@ class VariableTreeModel(QAbstractItemModel):
             if col == self.COL_STATUS:
                 return self._var_status_text(entry)
 
-        elif role == Qt.ItemDataRole.DecorationRole:
+        elif role == _DECORATION_ROLE:
             if col == self.COL_NAME:
                 if entry.check_status == CheckStatus.CHANGED:
                     return self._icon_changed
@@ -289,7 +299,7 @@ class VariableTreeModel(QAbstractItemModel):
                 if entry.check_status == CheckStatus.UP_TO_DATE:
                     return self._icon_ok
 
-        elif role == Qt.ItemDataRole.FontRole:
+        elif role == _FONT_ROLE:
             font = QFont()
             if entry.is_overridden:
                 font.setStrikeOut(True)
@@ -300,7 +310,7 @@ class VariableTreeModel(QAbstractItemModel):
                 font.setItalic(True)
             return font
 
-        elif role == Qt.ItemDataRole.ForegroundRole:
+        elif role == _FOREGROUND_ROLE:
             if entry.check_status == CheckStatus.ERROR:
                 fg, _ = status_colors("error")
                 return fg
@@ -310,7 +320,7 @@ class VariableTreeModel(QAbstractItemModel):
             if entry.is_overridden or entry.is_read_only:
                 return muted_text_color()
 
-        elif role == Qt.ItemDataRole.BackgroundRole:
+        elif role == _BACKGROUND_ROLE:
             if entry.check_status == CheckStatus.CHANGED:
                 _, bg = status_colors("changed")
                 return bg
@@ -318,7 +328,7 @@ class VariableTreeModel(QAbstractItemModel):
                 _, bg = status_colors("error")
                 return bg
 
-        elif role == Qt.ItemDataRole.ToolTipRole:
+        elif role == _TOOLTIP_ROLE:
             return self._var_tooltip(entry)
 
         return None

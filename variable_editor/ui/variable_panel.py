@@ -10,6 +10,7 @@ from qgis.PyQt.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -37,7 +38,7 @@ from qgis.gui import (
     QgsMapLayerComboBox,
 )
 
-from ..compat import QAction, is_deleted
+from ..compat import QAction, exec_modal, is_deleted, qt_enum
 from ..core.engine import (
     CheckStatus,
     ScopeGroup,
@@ -73,6 +74,7 @@ class VariablePanelWidget(QWidget):
         project: Optional[QgsProject] = None,
         engine: Optional[VariableEngine] = None,
         parent: Optional[QWidget] = None,
+        defer_load: bool = False,
     ) -> None:
         super().__init__(parent)
         if mode not in ("main", "layout"):
@@ -92,6 +94,7 @@ class VariablePanelWidget(QWidget):
         self._block_expand_tracking = False
         self._expanded_keys: dict[str, bool] = {}
         self._is_cleaned_up = False
+        self._loaded = False
 
         self._check_timer = QTimer(self)
         self._check_timer.setSingleShot(True)
@@ -100,6 +103,19 @@ class VariablePanelWidget(QWidget):
 
         self._build_ui()
         self._connect_signals()
+        if not defer_load:
+            self.ensure_loaded()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._loaded and not self._is_cleaned_up:
+            QTimer.singleShot(0, self.ensure_loaded)
+
+    def ensure_loaded(self) -> None:
+        """Populate target selectors and tree variables once, when needed."""
+        if self._loaded or self._is_cleaned_up or is_deleted(self):
+            return
+        self._loaded = True
         self._initialize_target_selection()
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
@@ -416,10 +432,10 @@ class VariablePanelWidget(QWidget):
             except Exception:
                 pass
 
-        if self.mode == "main" and self.iface is not None:
+        if self.mode == "main" and not is_deleted(self.iface):
             try:
                 self.iface.currentLayerChanged.disconnect(self._on_active_layer_changed)
-            except Exception:
+            except (TypeError, RuntimeError):
                 pass
 
         if self.mode == "layout" and self._layout is not None and not is_deleted(self._layout):
@@ -554,9 +570,9 @@ class VariablePanelWidget(QWidget):
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_follow_toggled(self, checked: bool) -> None:
-        if not checked:
+        if self._is_cleaned_up or not checked:
             return
-        if self.mode == "main" and self.iface is not None:
+        if self.mode == "main" and not is_deleted(self.iface):
             self._on_active_layer_changed(self.iface.activeLayer())
         elif self.mode == "layout":
             self._on_layout_selection_changed()
@@ -581,46 +597,57 @@ class VariablePanelWidget(QWidget):
             self.item_combo.setItem(selected[0])
 
     def _on_project_vars_changed(self) -> None:
-        if not self._is_cleaned_up:
+        if not self._is_cleaned_up and self._loaded:
             self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layout_vars_changed(self) -> None:
-        if not self._is_cleaned_up:
+        if not self._is_cleaned_up and self._loaded:
             self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_layer_data_changed(self, key: str = "") -> None:
-        if not self._is_cleaned_up and key in (
-            "variableNames",
-            "variableValues",
-            "variable_editor/expressions",
-            "",
+        if (
+            not self._is_cleaned_up
+            and self._loaded
+            and key in ("variableNames", "variableValues", "variable_editor/expressions", "")
         ):
             self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _on_filter_changed(self, text: str) -> None:
+        if self._is_cleaned_up:
+            return
         self.proxy_model.set_search_text(text)
         self._apply_expansion_state()
 
     def _on_show_builtin_toggled(self, checked: bool) -> None:
+        if self._is_cleaned_up:
+            return
         QgsSettings().setValue(_SHOW_BUILTIN_SETTINGS_KEY, bool(checked))
         self.proxy_model.set_show_builtin(checked)
         self._apply_expansion_state()
 
     def _on_only_changed_toggled(self, checked: bool) -> None:
+        if self._is_cleaned_up:
+            return
         self.proxy_model.set_only_changed(checked)
         self._apply_expansion_state()
 
     def _on_auto_check_toggled(self, checked: bool) -> None:
+        if self._is_cleaned_up:
+            return
         QgsSettings().setValue(_AUTO_CHECK_SETTINGS_KEY, bool(checked))
-        if checked:
+        if checked and self._loaded:
             self.check_expressions()
 
     def _schedule_auto_check(self, *_args) -> None:
-        if self.auto_check_checkbox.isChecked() and not self._is_cleaned_up:
+        if (
+            not self._is_cleaned_up
+            and self._loaded
+            and self.auto_check_checkbox.isChecked()
+        ):
             self._check_timer.start()
 
     def _on_group_expanded(self, proxy_index: QModelIndex) -> None:
-        if self._block_expand_tracking:
+        if self._is_cleaned_up or self._block_expand_tracking:
             return
         src_idx = self.proxy_model.mapToSource(proxy_index)
         group = self.model.group_at_index(src_idx)
@@ -628,7 +655,7 @@ class VariablePanelWidget(QWidget):
             self._expanded_keys[group.key] = True
 
     def _on_group_collapsed(self, proxy_index: QModelIndex) -> None:
-        if self._block_expand_tracking:
+        if self._is_cleaned_up or self._block_expand_tracking:
             return
         src_idx = self.proxy_model.mapToSource(proxy_index)
         group = self.model.group_at_index(src_idx)
@@ -639,7 +666,16 @@ class VariablePanelWidget(QWidget):
     # Data loading, expansion, checking & refreshing
     # ------------------------------------------------------------------
 
+    def _restore_scroll_position(self, value: int) -> None:
+        if self._is_cleaned_up or is_deleted(self) or is_deleted(self.tree_view):
+            return
+        sb = self.tree_view.verticalScrollBar()
+        if sb is not None and not is_deleted(sb):
+            sb.setValue(value)
+
     def reload_variables(self, auto_check: bool = False) -> None:
+        if self._is_cleaned_up or is_deleted(self):
+            return
         targets = self.available_writable_targets()
         if not targets:
             self.model.set_groups([])
@@ -647,6 +683,8 @@ class VariablePanelWidget(QWidget):
             self._update_action_buttons()
             return
 
+        sb = self.tree_view.verticalScrollBar()
+        scroll_val = sb.value() if sb is not None else 0
         prev_selection = self._capture_selection_keys()
         groups = self.engine.list_scope_groups(
             targets, check_now=auto_check, narrowest_first=True
@@ -654,10 +692,14 @@ class VariablePanelWidget(QWidget):
         self.model.set_groups(groups)
         self._apply_expansion_state()
         self._restore_selection_keys(prev_selection)
+        self._restore_scroll_position(scroll_val)
+        QTimer.singleShot(0, lambda v=scroll_val: self._restore_scroll_position(v))
         self._update_status_bar(groups)
         self._update_action_buttons()
 
     def _apply_expansion_state(self) -> None:
+        if self._is_cleaned_up:
+            return
         self._block_expand_tracking = True
         try:
             filtering = bool(
@@ -680,18 +722,24 @@ class VariablePanelWidget(QWidget):
 
     def check_expressions(self) -> None:
         """Evaluate all expression variables across all levels and flag changes."""
+        if self._is_cleaned_up or is_deleted(self):
+            return
         targets = self.available_writable_targets()
         self.engine.check_expressions(targets)
         self.reload_variables(auto_check=False)
 
     def refresh_all_expressions(self) -> None:
         """Re-evaluate and update all expression variables top-down."""
+        if self._is_cleaned_up or is_deleted(self):
+            return
         targets = self.available_writable_targets()
         summary = self.engine.refresh_expressions(targets)
         self._after_refresh(summary)
 
     def refresh_selected_expressions(self) -> None:
         """Re-evaluate and update only the selected expression variable(s) or level(s)."""
+        if self._is_cleaned_up or is_deleted(self):
+            return
         targets = self.available_writable_targets()
         only_keys = self._selected_refresh_keys()
         if not only_keys:
@@ -700,13 +748,17 @@ class VariablePanelWidget(QWidget):
         self._after_refresh(summary)
 
     def _after_refresh(self, summary) -> None:
+        if self._is_cleaned_up or is_deleted(self):
+            return
         self.reload_variables(auto_check=False)
 
         if summary.updated_count > 0:
             if self._layout is not None and not is_deleted(self._layout):
                 self._layout.refresh()
-            if self.iface is not None and self.iface.mapCanvas() is not None:
-                self.iface.mapCanvas().refreshAllLayers()
+            if not is_deleted(self.iface):
+                canvas = self.iface.mapCanvas()
+                if canvas is not None and not is_deleted(canvas):
+                    canvas.refreshAllLayers()
 
         if summary.error_count > 0:
             first_scope, first_name, first_err = summary.errors[0]
@@ -896,6 +948,8 @@ class VariablePanelWidget(QWidget):
         return True
 
     def _update_action_buttons(self) -> None:
+        if self._is_cleaned_up:
+            return
         targets = self.available_writable_targets()
         self.add_action.setEnabled(bool(targets))
 
@@ -983,7 +1037,7 @@ class VariablePanelWidget(QWidget):
             engine=self.engine,
             parent=self,
         )
-        if dlg.exec() == dlg.DialogCode.Accepted:
+        if exec_modal(dlg) == qt_enum(QDialog, "DialogCode", "Accepted"):
             self._apply_dialog_result(dlg)
 
     def override_selected_variable(
@@ -1016,7 +1070,7 @@ class VariablePanelWidget(QWidget):
             override_note=note,
             parent=self,
         )
-        if dlg.exec() == dlg.DialogCode.Accepted:
+        if exec_modal(dlg) == qt_enum(QDialog, "DialogCode", "Accepted"):
             self._apply_dialog_result(dlg)
 
     def edit_selected_variable(self) -> None:
@@ -1039,7 +1093,7 @@ class VariablePanelWidget(QWidget):
             lock_name=True,
             parent=self,
         )
-        if dlg.exec() == dlg.DialogCode.Accepted:
+        if exec_modal(dlg) == qt_enum(QDialog, "DialogCode", "Accepted"):
             self._apply_dialog_result(dlg)
 
     def _apply_dialog_result(self, dlg: VariableEditDialog) -> None:
@@ -1073,11 +1127,15 @@ class VariablePanelWidget(QWidget):
         self.reload_variables(auto_check=self.auto_check_checkbox.isChecked())
 
     def _trigger_canvas_or_layout_refresh(self, target: ScopeTarget) -> None:
+        if self._is_cleaned_up:
+            return
         if target.kind in (ScopeKind.LAYOUT, ScopeKind.LAYOUT_ITEM):
             if self._layout is not None and not is_deleted(self._layout):
                 self._layout.refresh()
-        elif self.iface is not None and self.iface.mapCanvas() is not None:
-            self.iface.mapCanvas().refreshAllLayers()
+        elif not is_deleted(self.iface):
+            canvas = self.iface.mapCanvas()
+            if canvas is not None and not is_deleted(canvas):
+                canvas.refreshAllLayers()
 
     # ------------------------------------------------------------------
     # Context menu
@@ -1108,7 +1166,7 @@ class VariablePanelWidget(QWidget):
                     f"Refresh {group.scope.short_label()} Expressions",
                 )
                 ref_lvl.triggered.connect(self.refresh_selected_expressions)
-            menu.exec(self.tree_view.viewport().mapToGlobal(pos))
+            exec_modal(menu, self.tree_view.viewport().mapToGlobal(pos))
             return
 
         if entry is None:
@@ -1171,4 +1229,4 @@ class VariablePanelWidget(QWidget):
             lambda: QApplication.clipboard().setText(entry.value)
         )
 
-        menu.exec(self.tree_view.viewport().mapToGlobal(pos))
+        exec_modal(menu, self.tree_view.viewport().mapToGlobal(pos))

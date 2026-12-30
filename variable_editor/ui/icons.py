@@ -9,6 +9,8 @@ from qgis.PyQt.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from qgis.PyQt.QtWidgets import QApplication
 from qgis.core import QgsApplication
 
+from ..compat import qt_enum
+
 try:
     from qgis.PyQt.QtSvg import QSvgRenderer
 except ImportError:  # pragma: no cover
@@ -33,7 +35,7 @@ def svg_icon(svg_markup: str, size: int = 16) -> QIcon:
         return QIcon()
     renderer = QSvgRenderer(QByteArray(svg_markup.encode("utf-8")))
     pixmap = QPixmap(QSize(size, size))
-    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.fill(qt_enum(Qt, "GlobalColor", "transparent"))
     painter = QPainter(pixmap)
     renderer.render(painter)
     painter.end()
@@ -55,7 +57,7 @@ def is_dark_palette() -> bool:
     app = QApplication.instance()
     if app is None:
         return False
-    return app.palette().color(QPalette.ColorRole.Base).lightness() < 128
+    return app.palette().color(qt_enum(QPalette, "ColorRole", "Base")).lightness() < 128
 
 
 def group_row_background() -> QColor:
@@ -63,7 +65,7 @@ def group_row_background() -> QColor:
     app = QApplication.instance()
     if app is None:
         return QColor("#e2e8f0")
-    win = app.palette().color(QPalette.ColorRole.Window)
+    win = app.palette().color(qt_enum(QPalette, "ColorRole", "Window"))
     return win.lighter(118) if is_dark_palette() else win.darker(108)
 
 
@@ -103,7 +105,7 @@ def muted_text_color() -> QColor:
     app = QApplication.instance()
     if app is not None:
         pal = app.palette()
-        return pal.color(QPalette.ColorRole.PlaceholderText)
+        return pal.color(qt_enum(QPalette, "ColorRole", "PlaceholderText"))
     return QColor("#6b7280")
 
 
