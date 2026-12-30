@@ -371,3 +371,41 @@ class TestVariableUI(unittest.TestCase):
         designer2._win.deleteLater()
         iface._win.deleteLater()
         QApplication.processEvents()
+
+    def test_builtin_override_gating_search_and_tooltip_escape(self) -> None:
+        panel = VariablePanelWidget(
+            mode="main",
+            project=self.project,
+            engine=self.engine,
+        )
+        try:
+            panel.auto_check_checkbox.setChecked(False)
+            p_tgt = ScopeTarget.project_scope(self.project)
+            lyr_tgt = ScopeTarget.layer_scope(self.layer)
+
+            # Empty group headers must hide when searching by level name
+            panel.search_edit.setText("layer")
+            self.assertEqual(panel.proxy_model.rowCount(), 0)
+            panel.search_edit.clear()
+
+            # Read-only Layer built-in cannot be overridden (no narrower scope exists)
+            panel.show_builtin_checkbox.setChecked(True)
+            self.assertTrue(panel.select_variable_row(lyr_tgt.key(), "layer_name"))
+            panel._update_action_buttons()
+            self.assertFalse(panel.override_action.isEnabled())
+
+            # Read-only Project built-in CAN be overridden at Layer level
+            self.assertTrue(panel.select_variable_row(p_tgt.key(), "project_title"))
+            panel._update_action_buttons()
+            self.assertTrue(panel.override_action.isEnabled())
+
+            # Tooltip HTML is escaped
+            self.engine.set_static_variable(p_tgt, "html_var", "<b>raw</b>")
+            panel.reload_variables(auto_check=False)
+            src_idx = panel.model.index_for_variable(p_tgt.key(), "html_var")
+            tooltip = panel.model.data(src_idx, Qt.ItemDataRole.ToolTipRole)
+            self.assertIn("&lt;b&gt;raw&lt;/b&gt;", tooltip)
+        finally:
+            panel.cleanup()
+            panel.deleteLater()
+            QApplication.processEvents()

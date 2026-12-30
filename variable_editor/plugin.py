@@ -123,6 +123,10 @@ class VariableEditorPlugin:
                     self.iface.removeToolBarIcon(self._action)
                 except RuntimeError:
                     pass
+            try:
+                self._action.deleteLater()
+            except RuntimeError:
+                pass
         self._action = None
 
     def _toggle_main_dock(self, checked: bool) -> None:

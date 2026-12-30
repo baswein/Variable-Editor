@@ -67,7 +67,7 @@ def normalize_value(value: Any) -> str:
     if isinstance(value, (list, dict)):
         try:
             return json.dumps(value, ensure_ascii=False)
-        except Exception:
+        except (TypeError, ValueError):
             return str(value)
     return str(value)
 
@@ -81,8 +81,8 @@ def _parse_expr_json(raw: Any) -> dict[str, str]:
         parsed = json.loads(str(raw))
         if isinstance(parsed, dict):
             return {str(k): str(v) for k, v in parsed.items() if k and v is not None}
-    except Exception:
-        pass
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
     return {}
 
 
@@ -107,8 +107,8 @@ def get_layout_name(layout_obj: Any, master_layout: Any = None) -> str:
             val = scope.variable("layout_name")
             if val:
                 return str(val)
-    except Exception:
-        pass
+    except (AttributeError, RuntimeError):
+        return ""
     obj_name = layout_obj.objectName()
     return str(obj_name) if obj_name else ""
 

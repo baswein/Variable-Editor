@@ -24,7 +24,7 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from ..compat import qt_enum
+from ..compat import is_deleted, qt_enum
 from ..core.engine import VariableEngine
 from ..core.scopes import ScopeKind, ScopeTarget
 from .icons import info_banner_stylesheet, muted_text_color, status_colors
@@ -38,6 +38,8 @@ class _TargetContextGenerator(QgsExpressionContextGenerator):
         self._dialog = dialog
 
     def createExpressionContext(self) -> QgsExpressionContext:
+        if is_deleted(self._dialog):
+            return QgsExpressionContext()
         return self._dialog.current_target().create_expression_context()
 
 
@@ -91,6 +93,8 @@ class VariableEditDialog(QDialog):
             if tgt.key() == initial_target.key():
                 selected_idx = idx
         self.target_combo.setCurrentIndex(selected_idx)
+        if lock_name and not override_note and len(self._targets) <= 1:
+            self.target_combo.setEnabled(False)
         self.target_combo.currentIndexChanged.connect(self._on_target_changed)
         form.addRow("Target Level:", self.target_combo)
 
@@ -217,6 +221,18 @@ class VariableEditDialog(QDialog):
             QMessageBox.warning(self, "Invalid Name", "Please enter a variable name.")
             self.name_edit.setFocus()
             return
+        target = self.current_target()
+        if target.is_valid():
+            _, read_only = target.read_scope_variables()
+            if name in read_only:
+                QMessageBox.warning(
+                    self,
+                    "Read-Only Variable",
+                    f"@{name} is a built-in read-only variable at {target.short_label()} "
+                    "and cannot be overwritten at this level.",
+                )
+                self.name_edit.setFocus()
+                return
         if self.is_expression_mode() and not self.expression_text():
             QMessageBox.warning(
                 self,

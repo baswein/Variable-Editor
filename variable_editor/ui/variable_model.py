@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html import escape
 from typing import Any
 
 from qgis.PyQt.QtCore import (
@@ -353,7 +354,7 @@ class VariableTreeModel(QAbstractItemModel):
     @staticmethod
     def _group_tooltip(group: ScopeGroup) -> str:
         lines = [
-            f"<b>{group.label}</b>",
+            f"<b>{escape(group.label)}</b>",
             f"<b>Custom variables:</b> {group.custom_count}",
         ]
         if group.expression_count:
@@ -389,25 +390,28 @@ class VariableTreeModel(QAbstractItemModel):
 
     @staticmethod
     def _var_tooltip(entry: ScopedVariableEntry) -> str:
+        val_html = escape(entry.value) if entry.value else "<i>(empty)</i>"
         lines = [
-            f"<b>@{entry.name}</b>",
-            f"<b>Value:</b> {entry.value or '<i>(empty)</i>'}",
-            f"<b>Level:</b> {entry.scope.label()}",
+            f"<b>@{escape(entry.name)}</b>",
+            f"<b>Value:</b> {val_html}",
+            f"<b>Level:</b> {escape(entry.scope.label())}",
         ]
         if entry.overrides_parent and entry.overrides_scope_label is not None:
             lines.append(
-                f"<b>Overrides:</b> {entry.overrides_scope_label} (was: {entry.parent_value})"
+                f"<b>Overrides:</b> {escape(entry.overrides_scope_label)} "
+                f"(was: {escape(entry.parent_value or '')})"
             )
         if entry.is_overridden and entry.overridden_by_scope_label is not None:
-            lines.append(f"<b>Overridden by:</b> {entry.overridden_by_scope_label}")
+            lines.append(f"<b>Overridden by:</b> {escape(entry.overridden_by_scope_label)}")
         if entry.is_expression:
-            lines.append(f"<b>Expression:</b> <code>{entry.expression}</code>")
+            lines.append(f"<b>Expression:</b> <code>{escape(entry.expression or '')}</code>")
         if entry.check_status == CheckStatus.CHANGED:
             lines.append(
-                f"<b>New evaluated value:</b> {entry.evaluated_value} (click Refresh to apply)"
+                f"<b>New evaluated value:</b> {escape(entry.evaluated_value)} "
+                "(click Refresh to apply)"
             )
         elif entry.check_status == CheckStatus.ERROR:
-            lines.append(f"<b>Expression error:</b> {entry.error_message}")
+            lines.append(f"<b>Expression error:</b> {escape(entry.error_message)}")
         elif entry.is_read_only:
             lines.append(
                 "<i>Read-only built-in variable (can be overridden at a narrower level)</i>"
@@ -446,14 +450,12 @@ class VariableTreeFilterProxyModel(QSortFilterProxyModel):
         if not source_idx.isValid():
             return False
 
-        # Group header row: show when no search/only_changed filter is active
-        # (recursive filtering automatically shows groups that have matching children)
+        # Group header row: show only when no filter is active;
+        # recursive filtering automatically shows groups with matching children.
         group = model.group_at_index(source_idx)
         if group is not None:
-            if self._only_changed:
+            if self._only_changed or self._search:
                 return False
-            if self._search:
-                return self._search in group.label.lower()
             return True
 
         entry = model.entry_at_index(source_idx)
@@ -468,7 +470,6 @@ class VariableTreeFilterProxyModel(QSortFilterProxyModel):
                 [
                     entry.name,
                     entry.value,
-                    entry.scope.label(),
                     entry.expression or "",
                 ]
             ).lower()
