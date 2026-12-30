@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import json
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 
-from qgis.PyQt.QtCore import QDate, QDateTime, QTime, Qt
 from qgis.core import (
     QgsExpressionContext,
     QgsExpressionContextScope,
@@ -17,6 +16,7 @@ from qgis.core import (
     QgsProject,
     QgsSettings,
 )
+from qgis.PyQt.QtCore import QDate, QDateTime, Qt, QTime
 
 from ..compat import is_deleted, is_null_variant, qt_enum
 
@@ -114,30 +114,30 @@ def get_layout_name(layout_obj: Any, master_layout: Any = None) -> str:
 
 
 class ScopeTarget:
-    """Represents a concrete QGIS variable scope (Global, Project, Layer, Layout, or Layout Item)."""
+    """Represents a concrete QGIS variable scope target."""
 
     def __init__(self, kind: ScopeKind, obj: Any = None):
         self.kind = kind
         self.obj = obj
 
     @classmethod
-    def global_scope(cls) -> "ScopeTarget":
+    def global_scope(cls) -> ScopeTarget:
         return cls(ScopeKind.GLOBAL, None)
 
     @classmethod
-    def project_scope(cls, project: Optional[QgsProject] = None) -> "ScopeTarget":
+    def project_scope(cls, project: QgsProject | None = None) -> ScopeTarget:
         return cls(ScopeKind.PROJECT, project or QgsProject.instance())
 
     @classmethod
-    def layer_scope(cls, layer: QgsMapLayer) -> "ScopeTarget":
+    def layer_scope(cls, layer: QgsMapLayer) -> ScopeTarget:
         return cls(ScopeKind.LAYER, layer)
 
     @classmethod
-    def layout_scope(cls, layout: QgsLayout) -> "ScopeTarget":
+    def layout_scope(cls, layout: QgsLayout) -> ScopeTarget:
         return cls(ScopeKind.LAYOUT, layout)
 
     @classmethod
-    def layout_item_scope(cls, item: QgsLayoutItem) -> "ScopeTarget":
+    def layout_item_scope(cls, item: QgsLayoutItem) -> ScopeTarget:
         return cls(ScopeKind.LAYOUT_ITEM, item)
 
     def is_valid(self) -> bool:
@@ -198,7 +198,7 @@ class ScopeTarget:
             return f"Item ({self.obj.displayName()})"
         return self.kind.display_name
 
-    def build_qgis_scope(self) -> Optional[QgsExpressionContextScope]:
+    def build_qgis_scope(self) -> QgsExpressionContextScope | None:
         """Return the QgsExpressionContextScope object for this target."""
         if not self.is_valid():
             return None
@@ -320,7 +320,7 @@ class ScopeTarget:
             else:
                 self.obj.removeCustomProperty(_CUSTOM_PROP_KEY)
 
-    def set_expression(self, name: str, expression: Optional[str]) -> None:
+    def set_expression(self, name: str, expression: str | None) -> None:
         """Bind or unbind an expression string for `name` on this scope."""
         if not self.is_valid() or not name:
             return
@@ -357,7 +357,7 @@ class ScopeTarget:
 
 def build_scope_chain(
     target: ScopeTarget,
-    project: Optional[QgsProject] = None,
+    project: QgsProject | None = None,
 ) -> list[ScopeTarget]:
     """Return ordered list of scopes from broadest (Global) down to `target`."""
     proj = project or QgsProject.instance()

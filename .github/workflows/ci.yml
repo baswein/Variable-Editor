@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: python -m pip install --upgrade ruff
+
+      - name: Run ruff lint and format check
+        run: |
+          ruff check variable_editor tests install.py
+          ruff format --check variable_editor tests install.py
+
+      - name: Build and verify plugin zip
+        run: |
+          python3 install.py --zip dist/variable_editor.zip
+          python3 - <<'EOF'
+          import configparser
+          import zipfile
+
+          with zipfile.ZipFile("dist/variable_editor.zip") as zf:
+              names = zf.namelist()
+              assert names, "Zip is empty"
+              for name in names:
+                  assert name.startswith("variable_editor/"), f"Unexpected top-level entry: {name}"
+                  assert "__pycache__" not in name, f"Cache dir in zip: {name}"
+                  assert not name.endswith((".pyc", ".pyo", ".ts")), f"Forbidden file: {name}"
+              assert "variable_editor/__init__.py" in names
+              assert "variable_editor/metadata.txt" in names
+              raw_meta = zf.read("variable_editor/metadata.txt").decode("utf-8")
+
+          cp = configparser.ConfigParser()
+          cp.read_string(raw_meta)
+          required = [
+              "name", "qgisMinimumVersion", "qgisMaximumVersion", "supportsQt6",
+              "description", "about", "version", "author", "email",
+              "homepage", "repository", "tracker", "category", "tags", "icon",
+              "license", "changelog",
+          ]
+          for key in required:
+              assert cp.get("general", key, fallback="").strip(), f"Missing metadata key: {key}"
+          print(f"Verified {len(names)} files in dist/variable_editor.zip")
+          EOF

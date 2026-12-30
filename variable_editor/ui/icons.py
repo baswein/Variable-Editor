@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 
+from qgis.core import QgsApplication
 from qgis.PyQt.QtCore import QByteArray, QSize, Qt
 from qgis.PyQt.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from qgis.PyQt.QtWidgets import QApplication
-from qgis.core import QgsApplication
 
 from ..compat import qt_enum
 

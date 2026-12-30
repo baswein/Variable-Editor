@@ -4,7 +4,6 @@ import os
 import tempfile
 import unittest
 
-from qgis.PyQt.QtCore import QDate
 from qgis.core import (
     QgsExpressionContextUtils,
     QgsLayout,
@@ -13,6 +12,7 @@ from qgis.core import (
     QgsProject,
     QgsVectorLayer,
 )
+from qgis.PyQt.QtCore import QDate
 
 from variable_editor.core.scopes import ScopeKind, ScopeTarget, normalize_value
 

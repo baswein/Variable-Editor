@@ -1,0 +1,14 @@
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/run_tests.py" = ["E402"]
+"variable_editor/__init__.py" = ["N802"]
+"variable_editor/plugin.py" = ["N802"]
+"variable_editor/ui/variable_model.py" = ["N802"]
+"variable_editor/ui/variable_panel.py" = ["N802"]
+"variable_editor/ui/variable_dialog.py" = ["N802"]

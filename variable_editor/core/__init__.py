@@ -2,8 +2,8 @@
 
 from .engine import (
     CheckStatus,
-    ScopeGroup,
     ScopedVariableEntry,
+    ScopeGroup,
     VariableEngine,
 )
 from .scopes import (

@@ -2,15 +2,25 @@
 name=Variable Editor
 qgisMinimumVersion=3.34
 qgisMaximumVersion=4.99
-supportsQt6=yes
+supportsQt6=True
 description=Inspect, edit, override, and expression-bind QGIS variables across Global, Project, Layer, Layout, and Layout Item levels.
 about=Provides dockable Variable Editor panels in both the main QGIS window and Layout Designers. Easily browse inherited and built-in variables, override any variable at a specific scope level without memorizing exact names, bind variables to QGIS expressions, detect when evaluated values change, and refresh stale values on demand.
 version=0.1.1
 author=Variable Editor Contributors
 email=baswein@gmail.com
+homepage=https://github.com/baswein/Variable-Editor
+repository=https://github.com/baswein/Variable-Editor
+tracker=https://github.com/baswein/Variable-Editor/issues
 category=Plugins
 tags=variables,expression,layout,composer,override,editor
 experimental=False
 deprecated=False
 hasProcessingProvider=no
 icon=icon.svg
+license=GPL-2.0-or-later
+changelog=0.1.1:
+  - Expandable per-level tree view with per-level stale change notices
+  - Native QGIS widgets (QgsDockWidget, QgsFilterLineEdit, QgsMapLayerComboBox, QgsLayoutItemComboBox, QgsExpressionLineEdit)
+  - Narrow dock layout with QToolBar overflow menus and dark-mode palette support
+  - Selective (Refresh Selected) and top-down (Refresh All) expression refreshing
+  - Deferred dock loading, scroll preservation, and QGIS 3.34+/4.x compatibility

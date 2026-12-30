@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
+from qgis.gui import QgsDockWidget
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QDockWidget, QMainWindow, QMenu
-from qgis.gui import QgsDockWidget
 
 from .compat import QAction, is_deleted, qt_enum
 from .core.engine import VariableEngine
@@ -23,9 +21,9 @@ class VariableEditorPlugin:
         self.iface = iface
         self.engine = VariableEngine()
         self._disposed = False
-        self._action: Optional[QAction] = None
-        self._main_dock: Optional[QgsDockWidget] = None
-        self._main_panel: Optional[VariablePanelWidget] = None
+        self._action: QAction | None = None
+        self._main_dock: QgsDockWidget | None = None
+        self._main_panel: VariablePanelWidget | None = None
         # Map id(designer) -> (designer, dock, panel, target_menu, toggle_act)
         self._layout_docks: dict[int, tuple] = {}
 
@@ -69,9 +67,7 @@ class VariableEditorPlugin:
 
         # Attach to any already-open layout designers and watch future ones
         self.iface.layoutDesignerOpened.connect(self._on_layout_designer_opened)
-        self.iface.layoutDesignerWillBeClosed.connect(
-            self._on_layout_designer_will_be_closed
-        )
+        self.iface.layoutDesignerWillBeClosed.connect(self._on_layout_designer_will_be_closed)
         for designer in self.iface.openLayoutDesigners():
             self._attach_to_designer(designer)
 
@@ -98,9 +94,7 @@ class VariableEditorPlugin:
 
         if self._main_dock is not None and not is_deleted(self._main_dock):
             try:
-                self._main_dock.visibilityChanged.disconnect(
-                    self._on_main_dock_visibility
-                )
+                self._main_dock.visibilityChanged.disconnect(self._on_main_dock_visibility)
             except (TypeError, RuntimeError):
                 pass
             try:
@@ -175,9 +169,7 @@ class VariableEditorPlugin:
         dock.setObjectName("VariableEditorLayoutDock")
         dock.setAllowedAreas(self._allowed_dock_areas())
         dock.setWidget(panel)
-        designer.addDockWidget(
-            qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea"), dock
-        )
+        designer.addDockWidget(qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea"), dock)
 
         win = designer.window()
         if isinstance(win, QMainWindow) and not is_deleted(win):
@@ -202,7 +194,7 @@ class VariableEditorPlugin:
     @staticmethod
     def _find_item_properties_dock(
         win: QMainWindow, exclude_dock: QDockWidget
-    ) -> Optional[QDockWidget]:
+    ) -> QDockWidget | None:
         try:
             docks = [
                 d
@@ -227,7 +219,7 @@ class VariableEditorPlugin:
         return None
 
     @staticmethod
-    def _find_layout_panels_menu(designer) -> Optional[QMenu]:
+    def _find_layout_panels_menu(designer) -> QMenu | None:
         view_menu = None
         try:
             view_menu = designer.viewMenu()

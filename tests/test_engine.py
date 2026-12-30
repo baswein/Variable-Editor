@@ -155,12 +155,8 @@ class TestVariableEngine(unittest.TestCase):
 
         # Re-checking now reports UP_TO_DATE
         checks_after = self.engine.check_expressions(chain)
-        self.assertEqual(
-            checks_after[(p.key(), "city_count")].status, CheckStatus.UP_TO_DATE
-        )
-        self.assertEqual(
-            checks_after[(lay.key(), "city_label")].status, CheckStatus.UP_TO_DATE
-        )
+        self.assertEqual(checks_after[(p.key(), "city_count")].status, CheckStatus.UP_TO_DATE)
+        self.assertEqual(checks_after[(lay.key(), "city_label")].status, CheckStatus.UP_TO_DATE)
 
     def test_invalid_expression_reports_error_without_losing_variable(self) -> None:
         p = ScopeTarget.project_scope(self.project)
@@ -168,8 +164,7 @@ class TestVariableEngine(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(bool(err))
         groups = {
-            g.key: {v.name: v for v in g.variables}
-            for g in self.engine.list_scope_groups([p])
+            g.key: {v.name: v for v in g.variables} for g in self.engine.list_scope_groups([p])
         }
         self.assertIn("bad_var", groups[p.key()])
         self.assertEqual(groups[p.key()]["bad_var"].check_status, CheckStatus.ERROR)
@@ -184,9 +179,7 @@ class TestVariableEngine(unittest.TestCase):
         self.engine.set_expression_variable(
             p, "proj_count", "layer_property('cities', 'feature_count')"
         )
-        self.engine.set_expression_variable(
-            lay, "lay_expr", "'Count=' || @proj_count"
-        )
+        self.engine.set_expression_variable(lay, "lay_expr", "'Count=' || @proj_count")
 
         # Mutate layer so proj_count becomes stale
         feat2 = QgsFeature(self.layer.fields())
@@ -212,9 +205,7 @@ class TestVariableEngine(unittest.TestCase):
         # Shadowing metadata on Project copy of shared_title
         proj_vars = {v.name: v for v in by_key[p.key()].variables}
         self.assertTrue(proj_vars["shared_title"].is_overridden)
-        self.assertEqual(
-            proj_vars["shared_title"].overridden_by_scope_label, itm.short_label()
-        )
+        self.assertEqual(proj_vars["shared_title"].overridden_by_scope_label, itm.short_label())
         itm_vars = {v.name: v for v in by_key[itm.key()].variables}
         self.assertTrue(itm_vars["shared_title"].overrides_parent)
         self.assertEqual(itm_vars["shared_title"].parent_value, "ProjectTitle")

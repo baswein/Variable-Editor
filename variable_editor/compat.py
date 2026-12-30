@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from qgis.PyQt import QtGui, QtWidgets, sip
 from qgis.core import NULL
+from qgis.PyQt import QtGui, QtWidgets, sip
 
 try:
     QAction = QtGui.QAction

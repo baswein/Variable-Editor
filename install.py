@@ -8,7 +8,6 @@ import shutil
 import sys
 import zipfile
 
-
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_SRC = os.path.join(REPO_ROOT, "variable_editor")
 
@@ -30,9 +29,10 @@ def default_plugins_dirs() -> list[str]:
             os.path.join(appdata, "QGIS", "QGIS4", "profiles", "default", "python", "plugins"),
         ]
     else:
+        share = os.path.join(home, ".local", "share", "QGIS")
         candidates = [
-            os.path.join(home, ".local", "share", "QGIS", "QGIS3", "profiles", "default", "python", "plugins"),
-            os.path.join(home, ".local", "share", "QGIS", "QGIS4", "profiles", "default", "python", "plugins"),
+            os.path.join(share, "QGIS3", "profiles", "default", "python", "plugins"),
+            os.path.join(share, "QGIS4", "profiles", "default", "python", "plugins"),
         ]
     return candidates
 

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
+from qgis.core import (
+    QgsExpressionContext,
+    QgsExpressionContextGenerator,
+    QgsVectorLayer,
+)
+from qgis.gui import QgsExpressionLineEdit
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QButtonGroup,
@@ -19,12 +23,6 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import (
-    QgsExpressionContext,
-    QgsExpressionContextGenerator,
-    QgsVectorLayer,
-)
-from qgis.gui import QgsExpressionLineEdit
 
 from ..compat import qt_enum
 from ..core.engine import VariableEngine
@@ -35,7 +33,7 @@ from .icons import info_banner_stylesheet, muted_text_color, status_colors
 class _TargetContextGenerator(QgsExpressionContextGenerator):
     """Supplies the active target scope's QgsExpressionContext to QgsExpressionLineEdit."""
 
-    def __init__(self, dialog: "VariableEditDialog") -> None:
+    def __init__(self, dialog: VariableEditDialog) -> None:
         super().__init__()
         self._dialog = dialog
 
@@ -56,7 +54,7 @@ class VariableEditDialog(QDialog):
         expression: str = "",
         lock_name: bool = False,
         override_note: str = "",
-        parent: Optional[QWidget] = None,
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._targets = [t for t in available_targets if t.is_valid()]
@@ -83,9 +81,7 @@ class VariableEditDialog(QDialog):
             layout.addWidget(note_lbl)
 
         form = QFormLayout()
-        form.setFieldGrowthPolicy(
-            qt_enum(QFormLayout, "FieldGrowthPolicy", "ExpandingFieldsGrow")
-        )
+        form.setFieldGrowthPolicy(qt_enum(QFormLayout, "FieldGrowthPolicy", "ExpandingFieldsGrow"))
 
         # Target Level combo
         self.target_combo = QComboBox()
@@ -127,9 +123,7 @@ class VariableEditDialog(QDialog):
         # Native QGIS expression line edit (includes built-in builder button & validation)
         self.expr_edit = QgsExpressionLineEdit(self)
         self.expr_edit.registerExpressionContextGenerator(self._context_generator)
-        self.expr_edit.setExpressionDialogTitle(
-            f"Expression for {name or 'variable'}"
-        )
+        self.expr_edit.setExpressionDialogTitle(f"Expression for {name or 'variable'}")
         if expression:
             self.expr_edit.setExpression(expression)
         self.expr_edit.expressionChanged.connect(self._update_preview)
@@ -220,9 +214,7 @@ class VariableEditDialog(QDialog):
     def _on_accept(self) -> None:
         name = self.variable_name()
         if not name:
-            QMessageBox.warning(
-                self, "Invalid Name", "Please enter a variable name."
-            )
+            QMessageBox.warning(self, "Invalid Name", "Please enter a variable name.")
             self.name_edit.setFocus()
             return
         if self.is_expression_mode() and not self.expression_text():

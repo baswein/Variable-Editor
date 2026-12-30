@@ -2,8 +2,6 @@
 
 import unittest
 
-from qgis.PyQt.QtCore import QObject, Qt, pyqtSignal
-from qgis.PyQt.QtWidgets import QApplication, QDockWidget, QHeaderView, QMainWindow, QMenu
 from qgis.core import (
     QgsFeature,
     QgsGeometry,
@@ -14,13 +12,20 @@ from qgis.core import (
     QgsProject,
     QgsVectorLayer,
 )
-
 from qgis.gui import (
     QgsDockWidget,
     QgsExpressionLineEdit,
     QgsFilterLineEdit,
     QgsLayoutItemComboBox,
     QgsMapLayerComboBox,
+)
+from qgis.PyQt.QtCore import QObject, Qt, pyqtSignal
+from qgis.PyQt.QtWidgets import (
+    QApplication,
+    QDockWidget,
+    QHeaderView,
+    QMainWindow,
+    QMenu,
 )
 
 from variable_editor import classFactory
@@ -80,13 +85,9 @@ class TestVariableUI(unittest.TestCase):
             # All columns should be interactive so the 2nd column (Value) resizes normally
             header = panel.tree_view.header()
             for col in range(VariableTreeModel.COL_STATUS + 1):
-                self.assertEqual(
-                    header.sectionResizeMode(col), QHeaderView.ResizeMode.Interactive
-                )
+                self.assertEqual(header.sectionResizeMode(col), QHeaderView.ResizeMode.Interactive)
             header.resizeSection(VariableTreeModel.COL_VALUE, 210)
-            self.assertEqual(
-                panel.tree_view.columnWidth(VariableTreeModel.COL_VALUE), 210
-            )
+            self.assertEqual(panel.tree_view.columnWidth(VariableTreeModel.COL_VALUE), 210)
 
             # Top-level groups: Layer, Project, Global
             self.assertEqual(panel.proxy_model.rowCount(), 3)
@@ -98,18 +99,14 @@ class TestVariableUI(unittest.TestCase):
 
             # Toggle built-in variables visible
             panel.show_builtin_checkbox.setChecked(True)
-            p_idx = panel.proxy_model.mapFromSource(
-                panel.model.index_for_scope_key(p_tgt.key())
-            )
+            p_idx = panel.proxy_model.mapFromSource(panel.model.index_for_scope_key(p_tgt.key()))
             self.assertGreater(panel.proxy_model.rowCount(p_idx), 5)
             panel.show_builtin_checkbox.setChecked(False)
 
             # Inline edit static value inside Project group
             author_src_idx = panel.model.index_for_variable(p_tgt.key(), "author")
             val_idx = author_src_idx.siblingAtColumn(VariableTreeModel.COL_VALUE)
-            self.assertTrue(
-                bool(panel.model.flags(val_idx) & Qt.ItemFlag.ItemIsEditable)
-            )
+            self.assertTrue(bool(panel.model.flags(val_idx) & Qt.ItemFlag.ItemIsEditable))
             self.assertTrue(panel.model.setData(val_idx, "Bob"))
             self.assertEqual(p_tgt.read_custom_variables()["author"], "Bob")
 
@@ -176,9 +173,7 @@ class TestVariableUI(unittest.TestCase):
             panel.remove_selected_variables()
 
             groups_after = {g.key: g for g in panel.model.groups()}
-            self.assertNotIn(
-                "map_note", [v.name for v in groups_after[itm_tgt.key()].variables]
-            )
+            self.assertNotIn("map_note", [v.name for v in groups_after[itm_tgt.key()].variables])
             proj_after = {v.name: v for v in groups_after[p_tgt.key()].variables}
             self.assertFalse(proj_after["map_note"].is_overridden)
 
@@ -271,9 +266,7 @@ class TestVariableUI(unittest.TestCase):
                 self._panels_menu = self._view_menu.addMenu("Panels")
                 self._item_dock = QDockWidget("Item Properties", self._win)
                 self._item_dock.setObjectName("ItemDock")
-                self._win.addDockWidget(
-                    Qt.DockWidgetArea.RightDockWidgetArea, self._item_dock
-                )
+                self._win.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._item_dock)
 
             def window(self):
                 return self._win

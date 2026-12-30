@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 
 from qgis.core import QgsExpression
 
@@ -60,12 +59,12 @@ class ScopedVariableEntry:
     name: str
     value: str
     is_read_only: bool
-    overrides_scope_label: Optional[str] = None
-    parent_value: Optional[str] = None
-    overridden_by_scope_label: Optional[str] = None
-    expression: Optional[str] = None
+    overrides_scope_label: str | None = None
+    parent_value: str | None = None
+    overridden_by_scope_label: str | None = None
+    expression: str | None = None
     check_status: CheckStatus = CheckStatus.STATIC
-    evaluated_value: Optional[str] = None
+    evaluated_value: str | None = None
     error_message: str = ""
 
     @property
@@ -114,9 +113,7 @@ class ScopeGroup:
 
     @property
     def changed_count(self) -> int:
-        return sum(
-            1 for v in self.variables if v.check_status == CheckStatus.CHANGED
-        )
+        return sum(1 for v in self.variables if v.check_status == CheckStatus.CHANGED)
 
     @property
     def error_count(self) -> int:
@@ -124,9 +121,7 @@ class ScopeGroup:
 
     @property
     def unchecked_count(self) -> int:
-        return sum(
-            1 for v in self.variables if v.check_status == CheckStatus.UNCHECKED
-        )
+        return sum(1 for v in self.variables if v.check_status == CheckStatus.UNCHECKED)
 
 
 class VariableEngine:
@@ -136,9 +131,7 @@ class VariableEngine:
         self._last_checks: dict[tuple[str, str], ExpressionCheckResult] = {}
 
     @staticmethod
-    def evaluate_expression(
-        target: ScopeTarget, expression_text: str
-    ) -> tuple[bool, str, str]:
+    def evaluate_expression(target: ScopeTarget, expression_text: str) -> tuple[bool, str, str]:
         """Evaluate `expression_text` within `target`'s expression context.
 
         Returns (success, normalized_value, error_message).
@@ -270,7 +263,7 @@ class VariableEngine:
     def refresh_expressions(
         self,
         targets: list[ScopeTarget],
-        only_keys: Optional[set[tuple[str, str]]] = None,
+        only_keys: set[tuple[str, str]] | None = None,
     ) -> RefreshSummary:
         """Re-evaluate and update expression-backed variables top-down across `targets`."""
         seen_keys: set[str] = set()
@@ -383,11 +376,9 @@ class VariableEngine:
             for name in sorted(all_vars.keys(), key=lambda s: (s in read_only, s.lower())):
                 is_ro = name in read_only
                 val = all_vars[name]
-                expr_str = (
-                    expressions.get(name) if (not is_ro and name in custom_vars) else None
-                )
+                expr_str = expressions.get(name) if (not is_ro and name in custom_vars) else None
                 status = CheckStatus.STATIC
-                eval_val: Optional[str] = None
+                eval_val: str | None = None
                 err_msg = ""
 
                 if expr_str:
@@ -405,16 +396,14 @@ class VariableEngine:
                     else:
                         status = CheckStatus.UNCHECKED
 
-                parent_lbl: Optional[str] = None
-                parent_val: Optional[str] = None
+                parent_lbl: str | None = None
+                parent_val: str | None = None
                 if not is_ro and (s_key, name) in overrides_info:
                     parent_lbl, parent_val = overrides_info[(s_key, name)]
 
                 winner = winning_scope_by_name.get(name)
                 overridden_by = (
-                    winner.short_label()
-                    if (winner is not None and winner.key() != s_key)
-                    else None
+                    winner.short_label() if (winner is not None and winner.key() != s_key) else None
                 )
 
                 entries.append(

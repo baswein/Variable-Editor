@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 from qgis.PyQt.QtCore import (
     QAbstractItemModel,
@@ -15,7 +15,7 @@ from qgis.PyQt.QtCore import (
 from qgis.PyQt.QtGui import QFont
 
 from ..compat import qt_enum
-from ..core.engine import CheckStatus, ScopeGroup, ScopedVariableEntry
+from ..core.engine import CheckStatus, ScopedVariableEntry, ScopeGroup
 from .icons import (
     CHANGED_SVG,
     ERROR_SVG,
@@ -42,7 +42,7 @@ _TOOLTIP_ROLE = qt_enum(Qt, "ItemDataRole", "ToolTipRole")
 class _GroupNode:
     row: int
     group: ScopeGroup
-    children: list["_VarNode"]
+    children: list[_VarNode]
 
 
 @dataclass
@@ -87,7 +87,7 @@ class VariableTreeModel(QAbstractItemModel):
     def groups(self) -> list[ScopeGroup]:
         return [n.group for n in self._group_nodes]
 
-    def group_at_index(self, index: QModelIndex) -> Optional[ScopeGroup]:
+    def group_at_index(self, index: QModelIndex) -> ScopeGroup | None:
         if not index.isValid():
             return None
         ptr = index.internalPointer()
@@ -95,7 +95,7 @@ class VariableTreeModel(QAbstractItemModel):
             return ptr.group
         return None
 
-    def entry_at_index(self, index: QModelIndex) -> Optional[ScopedVariableEntry]:
+    def entry_at_index(self, index: QModelIndex) -> ScopedVariableEntry | None:
         if not index.isValid():
             return None
         ptr = index.internalPointer()
@@ -118,9 +118,7 @@ class VariableTreeModel(QAbstractItemModel):
                     return self.createIndex(v_node.row, 0, v_node)
         return QModelIndex()
 
-    def index(
-        self, row: int, column: int, parent: QModelIndex = _INVALID_INDEX
-    ) -> QModelIndex:
+    def index(self, row: int, column: int, parent: QModelIndex = _INVALID_INDEX) -> QModelIndex:
         if column < 0 or column >= len(self.HEADERS) or row < 0:
             return QModelIndex()
         if not parent.isValid():
@@ -239,7 +237,11 @@ class VariableTreeModel(QAbstractItemModel):
                     return self._icon_changed
                 if group.error_count > 0:
                     return self._icon_error
-                if col == self.COL_STATUS and group.expression_count > 0 and group.unchecked_count == 0:
+                if (
+                    col == self.COL_STATUS
+                    and group.expression_count > 0
+                    and group.unchecked_count == 0
+                ):
                     return self._icon_ok
 
         elif role == _FONT_ROLE:
@@ -357,9 +359,7 @@ class VariableTreeModel(QAbstractItemModel):
         if group.expression_count:
             lines.append(f"<b>Expression variables:</b> {group.expression_count}")
         if group.changed_count:
-            lines.append(
-                f"<b>Needs refresh:</b> {group.changed_count} variable(s) changed"
-            )
+            lines.append(f"<b>Needs refresh:</b> {group.changed_count} variable(s) changed")
         if group.error_count:
             lines.append(f"<b>Errors:</b> {group.error_count}")
         return "<br>".join(lines)
@@ -399,9 +399,7 @@ class VariableTreeModel(QAbstractItemModel):
                 f"<b>Overrides:</b> {entry.overrides_scope_label} (was: {entry.parent_value})"
             )
         if entry.is_overridden and entry.overridden_by_scope_label is not None:
-            lines.append(
-                f"<b>Overridden by:</b> {entry.overridden_by_scope_label}"
-            )
+            lines.append(f"<b>Overridden by:</b> {entry.overridden_by_scope_label}")
         if entry.is_expression:
             lines.append(f"<b>Expression:</b> <code>{entry.expression}</code>")
         if entry.check_status == CheckStatus.CHANGED:
@@ -411,7 +409,9 @@ class VariableTreeModel(QAbstractItemModel):
         elif entry.check_status == CheckStatus.ERROR:
             lines.append(f"<b>Expression error:</b> {entry.error_message}")
         elif entry.is_read_only:
-            lines.append("<i>Read-only built-in variable (can be overridden at a narrower level)</i>")
+            lines.append(
+                "<i>Read-only built-in variable (can be overridden at a narrower level)</i>"
+            )
         return "<br>".join(lines)
 
 
