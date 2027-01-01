@@ -5,7 +5,7 @@ qgisMaximumVersion=4.99
 supportsQt6=True
 description=Inspect, edit, override, and expression-bind QGIS variables across Global, Project, Layer, Layout, and Layout Item levels.
 about=Provides dockable Variable-o-Rama panels in both the main QGIS window and Layout Designers. Easily browse inherited and built-in variables, override any variable at a specific scope level without memorizing exact names, bind variables to QGIS expressions, detect when evaluated values change, and refresh stale values on demand.
-version=0.1.2
+version=0.1.3
 author=Variable-o-Rama Contributors
 email=baswein@gmail.com
 homepage=https://github.com/baswein/Variable-Editor
@@ -18,8 +18,10 @@ deprecated=False
 hasProcessingProvider=no
 icon=icon.svg
 license=GPL-2.0-or-later
-changelog=0.1.2:
+changelog=0.1.3:
   - Rename plugin and package to Variable-o-Rama (`variable_o_rama`)
+  - Update plugin icon
+  0.1.2:
   - Clean up and small tweaks
   0.1.1:
   - Expandable per-level tree view with per-level stale change notices
