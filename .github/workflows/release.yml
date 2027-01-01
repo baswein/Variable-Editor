@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches metadata.txt version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          META_VER="$(sed -n 's/^version=//p' variable_o_rama/metadata.txt | head -n 1)"
+          if [ "$TAG_VER" != "$META_VER" ]; then
+            echo "Tag version ($TAG_VER) != metadata.txt version ($META_VER)"
+            exit 1
+          fi
+
+      - name: Run ruff lint and format checks
+        run: |
+          python -m pip install --upgrade ruff
+          ruff check variable_o_rama tests install.py
+          ruff format --check variable_o_rama tests install.py
+
+      - name: Build and verify plugin zip
+        run: |
+          make package
+          python3 - <<'PY'
+          import configparser, glob, os, re, zipfile
+
+          zips = glob.glob("dist/variable_o_rama-*.zip")
+          assert len(zips) == 1, f"Expected single zip, found {zips}"
+          with zipfile.ZipFile(zips[0]) as zf:
+              names = zf.namelist()
+              assert all(n.startswith("variable_o_rama/") for n in names), names
+              assert "variable_o_rama/__init__.py" in names
+              assert "variable_o_rama/metadata.txt" in names
+              assert "variable_o_rama/LICENSE" in names
+              bad = [n for n in names if "__pycache__" in n or n.endswith((".pyc", ".pyo", ".ts", ".DS_Store"))]
+              assert not bad, f"Unexpected artifacts in zip: {bad}"
+
+          ver = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          cp = configparser.ConfigParser()
+          cp.read("variable_o_rama/metadata.txt", encoding="utf-8")
+          raw = cp.get("general", "changelog", fallback="")
+          lines, in_sec = [], False
+          target_re = re.compile(rf"^v?{re.escape(ver)}:?\s*$")
+          ver_re = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-+.\w]*)?:?\s*$")
+          for line in raw.splitlines():
+              s = line.strip()
+              if not in_sec:
+                  if target_re.match(s):
+                      in_sec = True
+              elif ver_re.match(s):
+                  break
+              elif s:
+                  lines.append(s)
+          notes = ["## Changelog", ""] + lines if lines else [f"Release {ver}"]
+          with open("RELEASE_NOTES.md", "w", encoding="utf-8") as fh:
+              fh.write("\n".join(notes) + "\n")
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/variable_o_rama-*.zip
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
