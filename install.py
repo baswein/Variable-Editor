@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or package the Variable Editor QGIS plugin."""
+"""Install or package the Variable-o-Rama QGIS plugin."""
 
 import argparse
 import os
@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-PLUGIN_SRC = os.path.join(REPO_ROOT, "variable_editor")
+PLUGIN_SRC = os.path.join(REPO_ROOT, "variable_o_rama")
 
 
 def default_plugins_dirs() -> list[str]:
@@ -39,7 +39,12 @@ def default_plugins_dirs() -> list[str]:
 
 def install_to_dir(plugins_dir: str, copy: bool = False) -> str:
     os.makedirs(plugins_dir, exist_ok=True)
-    dest = os.path.join(plugins_dir, "variable_editor")
+    legacy = os.path.join(plugins_dir, "variable_editor")
+    if os.path.islink(legacy) or os.path.isfile(legacy):
+        os.unlink(legacy)
+    elif os.path.isdir(legacy):
+        shutil.rmtree(legacy)
+    dest = os.path.join(plugins_dir, "variable_o_rama")
     if os.path.islink(dest) or os.path.isfile(dest):
         os.unlink(dest)
     elif os.path.isdir(dest):
@@ -83,7 +88,7 @@ def build_zip(output_path: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install or package Variable Editor QGIS plugin.")
+    parser = argparse.ArgumentParser(description="Install or package Variable-o-Rama QGIS plugin.")
     parser.add_argument(
         "--target",
         help="Explicit QGIS python/plugins directory to install into.",

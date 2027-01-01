@@ -28,13 +28,13 @@ from qgis.PyQt.QtWidgets import (
     QMenu,
 )
 
-from variable_editor import classFactory
-from variable_editor.compat import is_deleted, is_null_variant, qt_enum
-from variable_editor.core.engine import VariableEngine
-from variable_editor.core.scopes import ScopeTarget
-from variable_editor.ui.variable_dialog import VariableEditDialog
-from variable_editor.ui.variable_model import VariableTreeModel
-from variable_editor.ui.variable_panel import VariablePanelWidget
+from variable_o_rama import classFactory
+from variable_o_rama.compat import is_deleted, is_null_variant, qt_enum
+from variable_o_rama.core.engine import VariableEngine
+from variable_o_rama.core.scopes import ScopeTarget
+from variable_o_rama.ui.variable_dialog import VariableEditDialog
+from variable_o_rama.ui.variable_model import VariableTreeModel
+from variable_o_rama.ui.variable_panel import VariablePanelWidget
 
 
 class TestVariableUI(unittest.TestCase):

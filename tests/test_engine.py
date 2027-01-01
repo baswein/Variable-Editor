@@ -13,8 +13,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from variable_editor.core.engine import CheckStatus, VariableEngine
-from variable_editor.core.scopes import ScopeTarget, build_scope_chain
+from variable_o_rama.core.engine import CheckStatus, VariableEngine
+from variable_o_rama.core.scopes import ScopeTarget, build_scope_chain
 
 
 class TestVariableEngine(unittest.TestCase):

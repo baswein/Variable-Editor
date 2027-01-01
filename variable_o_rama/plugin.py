@@ -1,4 +1,4 @@
-"""Main QGIS plugin entry point managing Main and Layout Designer Variable Editor docks."""
+"""Main QGIS plugin entry point managing Main and Layout Designer Variable-o-Rama docks."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from .ui.icons import plugin_icon
 from .ui.variable_panel import VariablePanelWidget
 
 
-class VariableEditorPlugin:
-    """QGIS plugin adding Variable Editor docks to Main QGIS and Layout Designers."""
+class VariableORamaPlugin:
+    """QGIS plugin adding Variable-o-Rama docks to Main QGIS and Layout Designers."""
 
-    PLUGIN_NAME = "Variable Editor"
+    PLUGIN_NAME = "Variable-o-Rama"
 
     def __init__(self, iface) -> None:
         self.iface = iface
@@ -40,7 +40,7 @@ class VariableEditorPlugin:
         icon = plugin_icon()
         self._action = QAction(icon, self.PLUGIN_NAME, self.iface.mainWindow())
         self._action.setCheckable(True)
-        self._action.setToolTip("Show/Hide Variable Editor panel")
+        self._action.setToolTip("Show/Hide Variable-o-Rama panel")
         self._action.triggered.connect(self._toggle_main_dock)
 
         self.iface.addPluginToMenu(self.PLUGIN_NAME, self._action)
@@ -54,7 +54,7 @@ class VariableEditorPlugin:
             defer_load=True,
         )
         self._main_dock = QgsDockWidget(self.PLUGIN_NAME, self.iface.mainWindow())
-        self._main_dock.setObjectName("VariableEditorMainDock")
+        self._main_dock.setObjectName("VariableORamaMainDock")
         self._main_dock.setAllowedAreas(self._allowed_dock_areas())
         self._main_dock.setWidget(self._main_panel)
         self._main_dock.visibilityChanged.connect(self._on_main_dock_visibility)
@@ -170,7 +170,7 @@ class VariableEditorPlugin:
             defer_load=True,
         )
         dock = QgsDockWidget(self.PLUGIN_NAME, designer.window())
-        dock.setObjectName("VariableEditorLayoutDock")
+        dock.setObjectName("VariableORamaLayoutDock")
         dock.setAllowedAreas(self._allowed_dock_areas())
         dock.setWidget(panel)
         designer.addDockWidget(qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea"), dock)

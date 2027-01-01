@@ -1,4 +1,4 @@
-PLUGIN_NAME = variable_editor
+PLUGIN_NAME = variable_o_rama
 VERSION := $(shell sed -n 's/^version=//p' $(PLUGIN_NAME)/metadata.txt | head -n 1)
 ZIP_PATH = dist/$(PLUGIN_NAME)-$(VERSION).zip
 QGIS4_PYTHON ?= "/Applications/QGIS-final-4_4_1.app/Contents/MacOS/python3.12"
@@ -11,8 +11,8 @@ QGIS3_PYTHONPATH ?= "/Applications/QGIS 3-44.app/Contents/Resources/python"
 .PHONY: lint format-check test test-qgis4 test-qgis3 package clean
 
 lint:
-	ruff check variable_editor tests install.py
-	ruff format --check variable_editor tests install.py
+	ruff check variable_o_rama tests install.py
+	ruff format --check variable_o_rama tests install.py
 
 test-qgis4:
 	PYTHONNOUSERSITE=1 PYTHONHOME=$(QGIS4_HOME) PYTHONPATH=$(QGIS4_PYTHONPATH) \
@@ -29,4 +29,4 @@ package:
 
 clean:
 	find . -name "__pycache__" -type d -exec rm -rf {} +
-	rm -rf dist symbology-style.db user-history.db variable_editor.zip
+	rm -rf dist symbology-style.db user-history.db variable_o_rama.zip variable_editor.zip

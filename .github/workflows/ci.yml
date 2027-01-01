@@ -21,8 +21,8 @@ jobs:
 
       - name: Run ruff lint and format check
         run: |
-          ruff check variable_editor tests install.py
-          ruff format --check variable_editor tests install.py
+          ruff check variable_o_rama tests install.py
+          ruff format --check variable_o_rama tests install.py
 
       - name: Build and verify plugin zip
         run: |
@@ -32,19 +32,19 @@ jobs:
           import glob
           import zipfile
 
-          zips = glob.glob("dist/variable_editor-*.zip")
+          zips = glob.glob("dist/variable_o_rama-*.zip")
           assert len(zips) == 1, f"Expected single zip, found {zips}"
           with zipfile.ZipFile(zips[0]) as zf:
               names = zf.namelist()
               assert names, "Zip is empty"
               for name in names:
-                  assert name.startswith("variable_editor/"), f"Unexpected top-level entry: {name}"
+                  assert name.startswith("variable_o_rama/"), f"Unexpected top-level entry: {name}"
                   assert "__pycache__" not in name, f"Cache dir in zip: {name}"
                   assert not name.endswith((".pyc", ".pyo", ".ts", ".DS_Store")), f"Forbidden file: {name}"
-              assert "variable_editor/__init__.py" in names
-              assert "variable_editor/metadata.txt" in names
-              assert "variable_editor/LICENSE" in names
-              raw_meta = zf.read("variable_editor/metadata.txt").decode("utf-8")
+              assert "variable_o_rama/__init__.py" in names
+              assert "variable_o_rama/metadata.txt" in names
+              assert "variable_o_rama/LICENSE" in names
+              raw_meta = zf.read("variable_o_rama/metadata.txt").decode("utf-8")
 
           cp = configparser.ConfigParser()
           cp.read_string(raw_meta)
@@ -56,5 +56,5 @@ jobs:
           ]
           for key in required:
               assert cp.get("general", key, fallback="").strip(), f"Missing metadata key: {key}"
-          print(f"Verified {len(names)} files in dist/variable_editor.zip")
+          print(f"Verified {len(names)} files in {zips[0]}")
           EOF

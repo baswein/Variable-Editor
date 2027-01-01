@@ -14,7 +14,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QDate
 
-from variable_editor.core.scopes import ScopeKind, ScopeTarget, normalize_value
+from variable_o_rama.core.scopes import ScopeKind, ScopeTarget, normalize_value
 
 
 class TestScopes(unittest.TestCase):

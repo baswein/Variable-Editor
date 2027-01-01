@@ -1,4 +1,4 @@
-"""Test runner for Variable Editor against real PyQGIS (QGIS 3.44+ and 4.x)."""
+"""Test runner for Variable-o-Rama against real PyQGIS (QGIS 3.44+ and 4.x)."""
 
 import atexit
 import os
